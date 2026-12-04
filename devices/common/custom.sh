@@ -29,7 +29,7 @@ rm -Rf feeds/luci/{applications,collections,protocols,themes,libs,docs,contrib}
 rm -Rf feeds/luci/modules/!(luci-base)
 rm -Rf feeds/packages/!(lang|libs|devel|utils|net|multimedia)
 rm -Rf feeds/packages/multimedia/!(gstreamer1)
-rm -Rf feeds/packages/net/!(mosquitto|curl|unbound)
+rm -Rf feeds/packages/net/!(mosquitto|curl|unbound|strongswan)
 rm -Rf feeds/packages/lang/{php*,ruby,perl}
 rm -Rf feeds/packages/libs/avahi
 rm -Rf feeds/packages/utils/!(tar|xz|docker|dockerd|containerd|zstd|unzip|acl|lm-sensors|xxhash|runc|tini|attr)
