@@ -106,119 +106,198 @@ jobs:
         echo "date2=$(date +'%m/%d %Y')" >> $GITHUB_ENV
         echo "date3=$(date +'%m.%d')" >> $GITHUB_ENV
 
-    - name: Clone source code
+    - name: Probe OpenWrt SDK metadata
       run: |
-        set -v
+        set -euo pipefail
         REPO_BRANCH="25.12-SNAPSHOT"
-        #REPO_BRANCH="$(curl -gs -H 'Content-Type: application/json' \
-        #   -H "Authorization: Bearer ${{ secrets.TOKEN_KIDDIN9 }}" \
-        #   -X POST -d '{ "query": "query {repository(owner: \"openwrt\", name: \"openwrt\") {refs(refPrefix: \"refs/tags/\", last: 4, orderBy: {field: TAG_COMMIT_DATE, direction: ASC}) {edges {node {name}}}}}"}' https://api.github.com/graphql | jq -r '.data.repository.refs.edges[].node.name' | grep v23 | tail -n 1 | sed -e 's/v//')" || true
-        echo "$REPO_BRANCH"
-        if [[ "${{matrix.target}}" == "mipsel_24kc" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/ramips/mt7621/openwrt-sdk-$REPO_BRANCH-ramips-mt7621_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "mips_24kc" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/ath79/nand/openwrt-sdk-$REPO_BRANCH-ath79-nand_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "x86_64" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/x86/64/openwrt-sdk-$REPO_BRANCH-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "i386_pentium4" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/x86/generic/openwrt-sdk-$REPO_BRANCH-x86-generic_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "aarch64_generic" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/rockchip/armv8/openwrt-sdk-$REPO_BRANCH-rockchip-armv8_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "arm_arm1176jzf-s_vfp" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/bcm27xx/bcm2708/openwrt-sdk-$REPO_BRANCH-bcm27xx-bcm2708_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "arm_cortex-a15_neon-vfpv4" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/ipq806x/generic/openwrt-sdk-$REPO_BRANCH-ipq806x-generic_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "arm_cortex-a5_vfpv4" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/at91/sama5/openwrt-sdk-$REPO_BRANCH-at91-sama5_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "aarch64_cortex-a72" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/bcm27xx/bcm2711/openwrt-sdk-$REPO_BRANCH-bcm27xx-bcm2711_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "aarch64_cortex-a53" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/mediatek/filogic/openwrt-sdk-$REPO_BRANCH-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "arm_cortex-a7_neon-vfpv4" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/ipq40xx/generic/openwrt-sdk-$REPO_BRANCH-ipq40xx-generic_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "arm_cortex-a9" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/bcm53xx/generic/openwrt-sdk-$REPO_BRANCH-bcm53xx-generic_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "arm_cortex-a9_vfpv3-d16" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/mvebu/cortexa9/openwrt-sdk-$REPO_BRANCH-mvebu-cortexa9_gcc-14.3.0_musl_eabi.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "aarch64_cortex-a76" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/bcm27xx/bcm2712/openwrt-sdk-$REPO_BRANCH-bcm27xx-bcm2712_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-        elif [[ "${{matrix.target}}" == "riscv64_generic" ]]; then
-          SDK_PATH="releases/$REPO_BRANCH/targets/siflower/sf21/openwrt-sdk-$REPO_BRANCH-siflower-sf21_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
-        fi
-        SDK_ABI="$(echo "$SDK_PATH" | grep -oE 'gcc-[0-9.]+_musl(_eabi)?' || echo "musl")"
-        echo "REPO_BRANCH=$REPO_BRANCH" >> $GITHUB_ENV
-        echo "CACHE_MIXKEY=${{matrix.target}}-${REPO_BRANCH}-${SDK_ABI}" >> $GITHUB_ENV
+        TARGET="${{ matrix.target }}"
+        echo "Target: $TARGET | Branch: $REPO_BRANCH"
+
+        case "$TARGET" in
+        mipsel_24kc)           TARGET_SUB="ramips/mt7621";    LIBC="musl" ;;
+        mips_24kc)             TARGET_SUB="ath79/nand";     LIBC="musl" ;;
+        x86_64)              TARGET_SUB="x86/64";         LIBC="musl" ;;
+        i386_pentium4)         TARGET_SUB="x86/generic";    LIBC="musl" ;;
+        aarch64_generic)         TARGET_SUB="rockchip/armv8";   LIBC="musl" ;;
+        arm_arm1176jzf-s_vfp)    TARGET_SUB="bcm27xx/bcm2708";  LIBC="musl_eabi" ;;
+        arm_cortex-a15_neon-vfpv4) TARGET_SUB="ipq806x/generic";  LIBC="musl_eabi" ;;
+        arm_cortex-a5_vfpv4)     TARGET_SUB="at91/sama5";     LIBC="musl_eabi" ;;
+        aarch64_cortex-a72)      TARGET_SUB="bcm27xx/bcm2711";  LIBC="musl" ;;
+        aarch64_cortex-a53)      TARGET_SUB="mediatek/filogic"; LIBC="musl" ;;
+        arm_cortex-a7_neon-vfpv4)  TARGET_SUB="ipq40xx/generic";  LIBC="musl_eabi" ;;
+        arm_cortex-a9)         TARGET_SUB="bcm53xx/generic";  LIBC="musl_eabi" ;;
+        arm_cortex-a9_vfpv3-d16)   TARGET_SUB="mvebu/cortexa9";   LIBC="musl_eabi" ;;
+        aarch64_cortex-a76)      TARGET_SUB="bcm27xx/bcm2712";  LIBC="musl" ;;
+        riscv64_generic)         TARGET_SUB="siflower/sf21";    LIBC="musl" ;;
+        *)
+          echo "::error::Unsupported target: $TARGET"
+          exit 1
+          ;;
+        esac
+
+        REL_DIR="releases/${REPO_BRANCH}/targets/${TARGET_SUB}"
+        DEFAULT_SDK_FILE="openwrt-sdk-${REPO_BRANCH}-${TARGET_SUB//\//-}_gcc-14.3.0_${LIBC}.Linux-x86_64.tar.zst"
 
         MIRRORS=(
-            "https://downloads.openwrt.org"
-            "https://mirrors.cicku.me/openwrt"
-            "https://ftp.halifax.rwth-aachen.de/openwrt"
-            "https://saimei.ftp.acc.umu.se/mirror/openwrt.org"
-          )
+        "https://downloads.openwrt.org"
+        "https://mirrors.cicku.me/openwrt"
+        "https://ftp.halifax.rwth-aachen.de/openwrt"
+        "https://saimei.ftp.acc.umu.se/mirror/openwrt.org"
+        )
 
-          verify_sdk() {
-            local file="$1" expected_sha="$2"
-            [[ -s "$file" && $(stat -c%s "$file") -gt 10485760 ]] || return 1
-            if [[ -n "$expected_sha" ]]; then
-              local actual_sha
-              actual_sha="$(sha256sum "$file" | awk '{print $1}')"
-              if [[ "$actual_sha" == "$expected_sha" ]]; then
-                echo "SHA256 verified OK: $actual_sha"
-                return 0
-              fi
-              echo "::warning::SHA256 mismatch ($actual_sha != $expected_sha)"
-              return 1
+        EXPECTED_SHA=""
+        SDK_FILE="$DEFAULT_SDK_FILE"
+        PREFERRED_MIRROR=""
+
+        for mirror in "${MIRRORS[@]}"; do
+        SUMS="$(curl -fsSL --connect-timeout 4 --max-time 6 "${mirror}/${REL_DIR}/sha256sums" 2>/dev/null || true)"
+        SDK_LINE="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); print $1, $2; exit }' <<< "$SUMS")"
+        if [[ -n "$SDK_LINE" ]]; then
+          EXPECTED_SHA="${SDK_LINE%% *}"
+          SDK_FILE="${SDK_LINE#* }"
+          PREFERRED_MIRROR="$mirror"
+          echo "Resolved upstream SDK from ${mirror}: ${SDK_FILE} (${EXPECTED_SHA})"
+          break
+        fi
+        echo "::warning::sha256sums unavailable on ${mirror}, trying next..."
+        done
+
+        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" || echo "$LIBC")"
+        {
+        echo "REPO_BRANCH=${REPO_BRANCH}"
+        echo "LIBC=${LIBC}"
+        echo "REL_DIR=${REL_DIR}"
+        echo "DEFAULT_SDK_FILE=${DEFAULT_SDK_FILE}"
+        echo "SDK_FILE=${SDK_FILE}"
+        echo "EXPECTED_SHA=${EXPECTED_SHA}"
+        echo "PREFERRED_MIRROR=${PREFERRED_MIRROR}"
+        echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
+        } >> "$GITHUB_ENV"
+
+    - name: Cache OpenWrt SDK
+      id: sdk-cache
+      if: env.EXPECTED_SHA != ''
+      uses: actions/cache@v4
+      with:
+        path: sdk.tar.zst
+        key: openwrt-sdk-${{ env.REPO_BRANCH }}-${{ matrix.target }}-${{ env.EXPECTED_SHA }}
+
+    - name: Clone source code
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GH_REPO: ${{ github.repository }}
+        CACHE_HIT: ${{ steps.sdk-cache.outputs.cache-hit }}
+      run: |
+        set -euo pipefail
+        TARGET="${{ matrix.target }}"
+
+        verify_sdk() {
+        local file="$1" expected_sha="$2"
+        [[ -s "$file" && $(stat -c%s "$file") -gt 10485760 ]] || return 1
+        if [[ -n "$expected_sha" ]]; then
+          local actual_sha
+          actual_sha="$(sha256sum "$file" | awk '{print $1}')"
+          if [[ "$actual_sha" == "$expected_sha" ]]; then
+            echo "SHA256 verified OK: $actual_sha"
+            return 0
+          fi
+          echo "::warning::SHA256 mismatch ($actual_sha != $expected_sha)"
+          return 1
+        fi
+        zstd -dc "$file" | { tar -tf - >/dev/null && cat >/dev/null; }
+        }
+
+        if [[ "$CACHE_HIT" == "true" ]] && verify_sdk sdk.tar.zst "${EXPECTED_SHA:-}"; then
+        echo "SDK restored from Actions internal cache and verified, zero external download."
+        exit 0
+        fi
+
+        ALL_MIRRORS=(
+        "https://downloads.openwrt.org"
+        "https://mirrors.cicku.me/openwrt"
+        "https://ftp.halifax.rwth-aachen.de/openwrt"
+        "https://saimei.ftp.acc.umu.se/mirror/openwrt.org"
+        )
+
+        MIRRORS=()
+        [[ -n "${PREFERRED_MIRROR:-}" ]] && MIRRORS+=("$PREFERRED_MIRROR")
+        for m in "${ALL_MIRRORS[@]}"; do
+        [[ "$m" != "${PREFERRED_MIRROR:-}" ]] && MIRRORS+=("$m")
+        done
+
+        DOWNLOAD_OK=false
+        FINAL_SDK_FILE="${SDK_FILE:-$DEFAULT_SDK_FILE}"
+
+        for round in 1 2; do
+        for mirror in "${MIRRORS[@]}"; do
+          BASE_URL="${mirror}/${REL_DIR}"
+          echo "[Round ${round}/2] Downloading from mirror: ${mirror}"
+
+          if [[ "$round" -eq 1 && "$mirror" == "${PREFERRED_MIRROR:-}" && -n "${EXPECTED_SHA:-}" ]]; then
+            CUR_SHA="$EXPECTED_SHA"
+            CUR_FILE="$SDK_FILE"
+          else
+            SUMS="$(curl -fsSL --connect-timeout 4 --max-time 6 "${BASE_URL}/sha256sums" 2>/dev/null || true)"
+            SDK_LINE="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); print $1, $2; exit }' <<< "$SUMS")"
+            if [[ -n "$SDK_LINE" ]]; then
+            CUR_SHA="${SDK_LINE%% *}"
+            CUR_FILE="${SDK_LINE#* }"
+            if [[ "$round" -eq 1 && -n "${EXPECTED_SHA:-}" && "$CUR_SHA" != "$EXPECTED_SHA" ]]; then
+              echo "::warning::Mirror ${mirror} not yet synced to ${EXPECTED_SHA:0:12}, trying synced mirrors first..."
+              continue
             fi
-            zstd -dc "$file" | { tar -tf - >/dev/null && cat >/dev/null; }
-          }
+            elif [[ "$round" -eq 1 ]]; then
+            echo "::warning::sha256sums unavailable on ${mirror}, fast-skipping..."
+            continue
+            else
+            CUR_SHA=""
+            CUR_FILE="$DEFAULT_SDK_FILE"
+            fi
+          fi
 
-          DOWNLOAD_OK=false
-          FINAL_SDK_FILE="$DEFAULT_SDK_FILE"
+          rm -f sdk.tar.zst.tmp
+          if curl -fsSL --retry 0 \
+            --connect-timeout 6 \
+            --speed-limit 2097152 \
+            --speed-time 8 \
+            --max-time 90 \
+            -w "Downloaded %{size_download} bytes in %{time_total}s (%{speed_download} B/s)\n" \
+            -o sdk.tar.zst.tmp \
+            "${BASE_URL}/${CUR_FILE}"; then
+            if verify_sdk sdk.tar.zst.tmp "$CUR_SHA"; then
+            mv -f sdk.tar.zst.tmp sdk.tar.zst
+            FINAL_SDK_FILE="$CUR_FILE"
+            DOWNLOAD_OK=true
+            echo "Successfully downloaded and verified from ${mirror}: ${CUR_FILE}"
+            break 2
+            else
+            echo "::warning::Verification failed from ${mirror}, switching..."
+            fi
+          else
+            echo "::warning::Download failed or below 2MB/s from ${mirror}, switching..."
+          fi
+          rm -f sdk.tar.zst.tmp
+        done
+        sleep 2
+        done
 
-          for round in 1 2; do
-            for mirror in "${MIRRORS[@]}"; do
-              BASE_URL="${mirror}/${REL_DIR}"
-              echo "[Round ${round}/2] Probing mirror: ${mirror}"
+        if [[ "$DOWNLOAD_OK" != "true" || ! -s sdk.tar.zst ]]; then
+        echo "::error::Failed to download valid OpenWrt SDK after trying all mirrors."
+        exit 1
+        fi
 
-              SUMS="$(curl -fsSL --connect-timeout 4 --max-time 6 "${BASE_URL}/sha256sums" 2>/dev/null || true)"
-              SDK_LINE="$(printf '%s\n' "$SUMS" | awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); print $1, $2; exit }')"
+        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$FINAL_SDK_FILE" || echo "$LIBC")"
+        echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}" >> "$GITHUB_ENV"
 
-              if [[ -n "$SDK_LINE" ]]; then
-                EXPECTED_SHA="${SDK_LINE%% *}"
-                SDK_FILE="${SDK_LINE#* }"
-              elif [[ "$round" -eq 1 ]]; then
-                echo "::warning::sha256sums unavailable or incomplete on ${mirror}, fast-skipping..."
-                continue
-              else
-                EXPECTED_SHA=""
-                SDK_FILE="$DEFAULT_SDK_FILE"
-              fi
-
-              rm -f sdk.tar.zst.tmp
-              if curl -fsSL --retry 0 \
-                --connect-timeout 6 \
-                --speed-limit 2097152 \
-                --speed-time 8 \
-                --max-time 90 \
-                -w "Downloaded %{size_download} bytes in %{time_total}s (%{speed_download} B/s)\n" \
-                -o sdk.tar.zst.tmp \
-                "${BASE_URL}/${SDK_FILE}"; then
-                if verify_sdk sdk.tar.zst.tmp "$EXPECTED_SHA"; then
-                  mv -f sdk.tar.zst.tmp sdk.tar.zst
-                  FINAL_SDK_FILE="$SDK_FILE"
-                  DOWNLOAD_OK=true
-                  echo "Successfully downloaded and verified from ${mirror}: ${SDK_FILE}"
-                  break 2
-                else
-                  echo "::warning::Verification failed from ${mirror} (mid-sync skew), switching..."
-                fi
-              else
-                echo "::warning::Download failed or below 2MB/s from ${mirror}, switching..."
-              fi
-              rm -f sdk.tar.zst.tmp
-            done
-            sleep 2
-          done
+        if [[ -n "${GH_TOKEN:-}" && -n "${EXPECTED_SHA:-}" ]]; then
+        CACHE_PREFIX="openwrt-sdk-${REPO_BRANCH}-${TARGET}-"
+        CURRENT_KEY="${CACHE_PREFIX}${EXPECTED_SHA}"
+        OLD_IDS="$(gh cache list --key "$CACHE_PREFIX" --limit 20 --json id,key --jq ".[] | select(.key != \"${CURRENT_KEY}\") | .id" 2>/dev/null || true)"
+        for cid in $OLD_IDS; do
+          echo "Evicting superseded SDK cache ID: $cid"
+          gh cache delete "$cid" >/dev/null 2>&1 || true
+        done
+        fi
 
     - name: Free up disk space
       env:
