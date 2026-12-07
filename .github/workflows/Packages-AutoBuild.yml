@@ -111,7 +111,7 @@ jobs:
         set -euo pipefail
         REPO_BRANCH="25.12-SNAPSHOT"
         TARGET="${{ matrix.target }}"
-        echo "Target: $TARGET | Branch: $REPO_BRANCH"
+        echo "Target: $TARGET \vert{} Branch:$REPO_BRANCH"
 
         case "$TARGET" in
         mipsel_24kc)           TARGET_SUB="ramips/mt7621";    LIBC="musl" ;;
@@ -162,7 +162,10 @@ jobs:
         echo "::warning::sha256sums unavailable on ${mirror}, trying next..."
         done
 
-        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" || echo "$LIBC")"
+        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" \vert{}\vert{} echo "$LIBC")"
+        SDK_CACHE_KEY=""
+        [[ -n "$EXPECTED_SHA" ]] && SDK_CACHE_KEY="openwrt-sdk-${REPO_BRANCH}-${TARGET}-${EXPECTED_SHA}"
+
         {
         echo "REPO_BRANCH=${REPO_BRANCH}"
         echo "LIBC=${LIBC}"
@@ -170,21 +173,23 @@ jobs:
         echo "DEFAULT_SDK_FILE=${DEFAULT_SDK_FILE}"
         echo "SDK_FILE=${SDK_FILE}"
         echo "EXPECTED_SHA=${EXPECTED_SHA}"
+        echo "SDK_CACHE_KEY=${SDK_CACHE_KEY}"
         echo "PREFERRED_MIRROR=${PREFERRED_MIRROR}"
         echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
         } >> "$GITHUB_ENV"
 
-    - name: Cache OpenWrt SDK
+    - name: Restore OpenWrt SDK cache
       id: sdk-cache
-      if: env.EXPECTED_SHA != ''
-      uses: actions/cache@v4
+      if: env.SDK_CACHE_KEY != ''
+      uses: actions/cache/restore@v4
       with:
         path: sdk.tar.zst
-        key: openwrt-sdk-${{ env.REPO_BRANCH }}-${{ matrix.target }}-${{ env.EXPECTED_SHA }}
+        key: ${{ env.SDK_CACHE_KEY }}
 
     - name: Clone source code
       env:
-        GH_TOKEN: ${{ github.token }}
+        TOKEN_PRIMARY: ${{ secrets.TOKEN_KIDDIN9 }}
+        TOKEN_FALLBACK: ${{ github.token }}
         GH_REPO: ${{ github.repository }}
         CACHE_HIT: ${{ steps.sdk-cache.outputs.cache-hit }}
       run: |
@@ -193,7 +198,7 @@ jobs:
 
         verify_sdk() {
         local file="$1" expected_sha="$2"
-        [[ -s "$file" && $(stat -c%s "$file") -gt 10485760 ]] || return 1
+        [[ -s "$file" && $(stat -c\%s "$file") -gt 10485760 ]] || return 1
         if [[ -n "$expected_sha" ]]; then
           local actual_sha
           actual_sha="$(sha256sum "$file" | awk '{print $1}')"
@@ -201,15 +206,24 @@ jobs:
             echo "SHA256 verified OK: $actual_sha"
             return 0
           fi
-          echo "::warning::SHA256 mismatch ($actual_sha != $expected_sha)"
+          echo "::warning::SHA256 mismatch ($actual_sha !=$expected_sha)"
           return 1
         fi
         zstd -dc "$file" | { tar -tf - >/dev/null && cat >/dev/null; }
         }
 
-        if [[ "$CACHE_HIT" == "true" ]] && verify_sdk sdk.tar.zst "${EXPECTED_SHA:-}"; then
-        echo "SDK restored from Actions internal cache and verified, zero external download."
-        exit 0
+        if [[ "$CACHE_HIT" == "true" ]]; then
+        if verify_sdk sdk.tar.zst "${EXPECTED_SHA:-}"; then
+          echo "SDK restored from Actions internal cache and verified, zero external download."
+          echo "NEED_SAVE_SDK_CACHE=false" >> "$GITHUB_ENV"
+          exit 0
+        fi
+        echo "::warning::Restored SDK cache failed verification, deleting corrupted cache entry..."
+        rm -f sdk.tar.zst
+        for tok in "${TOKEN_PRIMARY:-}" "${TOKEN_FALLBACK:-}"; do
+          [[ -n "$tok" && -n "${SDK_CACHE_KEY:-}" ]] || continue
+          GH_TOKEN="$tok" gh cache delete "$SDK_CACHE_KEY" -R "$GH_REPO" >/dev/null 2>&1 && break || true
+        done
         fi
 
         ALL_MIRRORS=(
@@ -227,11 +241,12 @@ jobs:
 
         DOWNLOAD_OK=false
         FINAL_SDK_FILE="${SDK_FILE:-$DEFAULT_SDK_FILE}"
+        VERIFIED_SHA=""
 
         for round in 1 2; do
         for mirror in "${MIRRORS[@]}"; do
           BASE_URL="${mirror}/${REL_DIR}"
-          echo "[Round ${round}/2] Downloading from mirror: ${mirror}"
+          echo "[Round ${round}/2] Downloading from mirror:${mirror}"
 
           if [[ "$round" -eq 1 && "$mirror" == "${PREFERRED_MIRROR:-}" && -n "${EXPECTED_SHA:-}" ]]; then
             CUR_SHA="$EXPECTED_SHA"
@@ -243,61 +258,11 @@ jobs:
             CUR_SHA="${SDK_LINE%% *}"
             CUR_FILE="${SDK_LINE#* }"
             if [[ "$round" -eq 1 && -n "${EXPECTED_SHA:-}" && "$CUR_SHA" != "$EXPECTED_SHA" ]]; then
-              echo "::warning::Mirror ${mirror} not yet synced to ${EXPECTED_SHA:0:12}, trying synced mirrors first..."
+              echo "::warning::Mirror ${mirror} not yet synced to${EXPECTED_SHA:0:12}, trying synced mirrors first..."
               continue
             fi
             elif [[ "$round" -eq 1 ]]; then
-            echo "::warning::sha256sums unavailable on ${mirror}, fast-skipping..."
-            continue
-            else
-            CUR_SHA=""
-            CUR_FILE="$DEFAULT_SDK_FILE"
-            fi
-          fi
-
-          rm -f sdk.tar.zst.tmp
-          if curl -fsSL --retry 0 \
-            --connect-timeout 6 \
-            --speed-limit 2097152 \
-            --speed-time 8 \
-            --max-time 90 \
-            -w "Downloaded %{size_download} bytes in %{time_total}s (%{speed_download} B/s)\n" \
-            -o sdk.tar.zst.tmp \
-            "${BASE_URL}/${CUR_FILE}"; then
-            if verify_sdk sdk.tar.zst.tmp "$CUR_SHA"; then
-            mv -f sdk.tar.zst.tmp sdk.tar.zst
-            FINAL_SDK_FILE="$CUR_FILE"
-            DOWNLOAD_OK=true
-            echo "Successfully downloaded and verified from ${mirror}: ${CUR_FILE}"
-            break 2
-            else
-            echo "::warning::Verification failed from ${mirror}, switching..."
-            fi
-          else
-            echo "::warning::Download failed or below 2MB/s from ${mirror}, switching..."
-          fi
-          rm -f sdk.tar.zst.tmp
-        done
-        sleep 2
-        done
-
-        if [[ "$DOWNLOAD_OK" != "true" || ! -s sdk.tar.zst ]]; then
-        echo "::error::Failed to download valid OpenWrt SDK after trying all mirrors."
-        exit 1
-        fi
-
-        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$FINAL_SDK_FILE" || echo "$LIBC")"
-        echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}" >> "$GITHUB_ENV"
-
-        if [[ -n "${GH_TOKEN:-}" && -n "${EXPECTED_SHA:-}" ]]; then
-        CACHE_PREFIX="openwrt-sdk-${REPO_BRANCH}-${TARGET}-"
-        CURRENT_KEY="${CACHE_PREFIX}${EXPECTED_SHA}"
-        OLD_IDS="$(gh cache list --key "$CACHE_PREFIX" --limit 20 --json id,key --jq ".[] | select(.key != \"${CURRENT_KEY}\") | .id" 2>/dev/null || true)"
-        for cid in $OLD_IDS; do
-          echo "Evicting superseded SDK cache ID: $cid"
-          gh cache delete "$cid" >/dev/null 2>&1 || true
-        done
-        fi
+            echo "::warning::sha256
 
     - name: Free up disk space
       env:
