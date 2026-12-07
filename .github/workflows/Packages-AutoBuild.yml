@@ -148,15 +148,77 @@ jobs:
         SDK_ABI="$(echo "$SDK_PATH" | grep -oE 'gcc-[0-9.]+_musl(_eabi)?' || echo "musl")"
         echo "REPO_BRANCH=$REPO_BRANCH" >> $GITHUB_ENV
         echo "CACHE_MIXKEY=${{matrix.target}}-${REPO_BRANCH}-${SDK_ABI}" >> $GITHUB_ENV
-        PRIMARY_URL="https://downloads.openwrt.org/$SDK_PATH"
-        MIRROR_URL="https://mirror-03.infra.openwrt.org/$SDK_PATH"
-        MIRROR_URL2="https://mirror.accum.se/mirror/openwrt.org/$SDK_PATH"
 
-        for i in {1..5}; do
-          aria2c -c -s 6 -x 6 -k 1M --timeout=15 --connect-timeout=10 --max-tries=5 --retry-wait=3 -o sdk.tar.zst "$PRIMARY_URL" "$MIRROR_URL" "$MIRROR_URL2" && break
-          echo "Download interrupted, retrying ($i/5) in 3s..."
-          sleep 3
-        done
+        MIRRORS=(
+            "https://downloads.openwrt.org"
+            "https://mirrors.cicku.me/openwrt"
+            "https://ftp.halifax.rwth-aachen.de/openwrt"
+            "https://saimei.ftp.acc.umu.se/mirror/openwrt.org"
+          )
+
+          verify_sdk() {
+            local file="$1" expected_sha="$2"
+            [[ -s "$file" && $(stat -c%s "$file") -gt 10485760 ]] || return 1
+            if [[ -n "$expected_sha" ]]; then
+              local actual_sha
+              actual_sha="$(sha256sum "$file" | awk '{print $1}')"
+              if [[ "$actual_sha" == "$expected_sha" ]]; then
+                echo "SHA256 verified OK: $actual_sha"
+                return 0
+              fi
+              echo "::warning::SHA256 mismatch ($actual_sha != $expected_sha)"
+              return 1
+            fi
+            zstd -dc "$file" | { tar -tf - >/dev/null && cat >/dev/null; }
+          }
+
+          DOWNLOAD_OK=false
+          FINAL_SDK_FILE="$DEFAULT_SDK_FILE"
+
+          for round in 1 2; do
+            for mirror in "${MIRRORS[@]}"; do
+              BASE_URL="${mirror}/${REL_DIR}"
+              echo "[Round ${round}/2] Probing mirror: ${mirror}"
+
+              SUMS="$(curl -fsSL --connect-timeout 4 --max-time 6 "${BASE_URL}/sha256sums" 2>/dev/null || true)"
+              SDK_LINE="$(printf '%s\n' "$SUMS" | awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); print $1, $2; exit }')"
+
+              if [[ -n "$SDK_LINE" ]]; then
+                EXPECTED_SHA="${SDK_LINE%% *}"
+                SDK_FILE="${SDK_LINE#* }"
+              elif [[ "$round" -eq 1 ]]; then
+                echo "::warning::sha256sums unavailable or incomplete on ${mirror}, fast-skipping..."
+                continue
+              else
+                EXPECTED_SHA=""
+                SDK_FILE="$DEFAULT_SDK_FILE"
+              fi
+
+              rm -f sdk.tar.zst.tmp
+              if curl -fsSL --retry 0 \
+                --connect-timeout 6 \
+                --speed-limit 2097152 \
+                --speed-time 8 \
+                --max-time 90 \
+                -w "Downloaded %{size_download} bytes in %{time_total}s (%{speed_download} B/s)\n" \
+                -o sdk.tar.zst.tmp \
+                "${BASE_URL}/${SDK_FILE}"; then
+                if verify_sdk sdk.tar.zst.tmp "$EXPECTED_SHA"; then
+                  mv -f sdk.tar.zst.tmp sdk.tar.zst
+                  FINAL_SDK_FILE="$SDK_FILE"
+                  DOWNLOAD_OK=true
+                  echo "Successfully downloaded and verified from ${mirror}: ${SDK_FILE}"
+                  break 2
+                else
+                  echo "::warning::Verification failed from ${mirror} (mid-sync skew), switching..."
+                fi
+              else
+                echo "::warning::Download failed or below 2MB/s from ${mirror}, switching..."
+              fi
+              rm -f sdk.tar.zst.tmp
+            done
+            sleep 2
+          done
 
     - name: Free up disk space
       env:
