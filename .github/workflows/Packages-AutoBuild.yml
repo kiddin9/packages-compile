@@ -99,19 +99,12 @@ jobs:
         sudo -E apt-get -qq clean
         sudo timedatectl set-timezone "Asia/Shanghai"
 
-    - name: Get current date
-      id: date
-      run: |
-        echo "date=$(date +'%m/%d_%Y_%H/%M')" >> $GITHUB_ENV
-        echo "date2=$(date +'%m/%d %Y')" >> $GITHUB_ENV
-        echo "date3=$(date +'%m.%d')" >> $GITHUB_ENV
-
     - name: Probe OpenWrt SDK metadata
       run: |
         set -euo pipefail
         REPO_BRANCH="25.12-SNAPSHOT"
         TARGET="${{ matrix.target }}"
-        echo "Target: $TARGET \vert{} Branch:$REPO_BRANCH"
+        echo "Target: $TARGET | Branch: $REPO_BRANCH"
 
         case "$TARGET" in
         mipsel_24kc)           TARGET_SUB="ramips/mt7621";    LIBC="musl" ;;
@@ -162,7 +155,7 @@ jobs:
         echo "::warning::sha256sums unavailable on ${mirror}, trying next..."
         done
 
-        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" \vert{}\vert{} echo "$LIBC")"
+        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" || echo "$LIBC")"
         SDK_CACHE_KEY=""
         [[ -n "$EXPECTED_SHA" ]] && SDK_CACHE_KEY="openwrt-sdk-${REPO_BRANCH}-${TARGET}-${EXPECTED_SHA}"
 
@@ -198,7 +191,7 @@ jobs:
 
         verify_sdk() {
         local file="$1" expected_sha="$2"
-        [[ -s "$file" && $(stat -c\%s "$file") -gt 10485760 ]] || return 1
+        [[ -s "$file" && $(stat -c%s "$file") -gt 10485760 ]] || return 1
         if [[ -n "$expected_sha" ]]; then
           local actual_sha
           actual_sha="$(sha256sum "$file" | awk '{print $1}')"
@@ -206,7 +199,7 @@ jobs:
             echo "SHA256 verified OK: $actual_sha"
             return 0
           fi
-          echo "::warning::SHA256 mismatch ($actual_sha !=$expected_sha)"
+          echo "::warning::SHA256 mismatch ($actual_sha != $expected_sha)"
           return 1
         fi
         zstd -dc "$file" | { tar -tf - >/dev/null && cat >/dev/null; }
@@ -246,7 +239,7 @@ jobs:
         for round in 1 2; do
         for mirror in "${MIRRORS[@]}"; do
           BASE_URL="${mirror}/${REL_DIR}"
-          echo "[Round ${round}/2] Downloading from mirror:${mirror}"
+          echo "[Round ${round}/2] Downloading from mirror: ${mirror}"
 
           if [[ "$round" -eq 1 && "$mirror" == "${PREFERRED_MIRROR:-}" && -n "${EXPECTED_SHA:-}" ]]; then
             CUR_SHA="$EXPECTED_SHA"
@@ -258,11 +251,68 @@ jobs:
             CUR_SHA="${SDK_LINE%% *}"
             CUR_FILE="${SDK_LINE#* }"
             if [[ "$round" -eq 1 && -n "${EXPECTED_SHA:-}" && "$CUR_SHA" != "$EXPECTED_SHA" ]]; then
-              echo "::warning::Mirror ${mirror} not yet synced to${EXPECTED_SHA:0:12}, trying synced mirrors first..."
+              echo "::warning::Mirror ${mirror} not yet synced to ${EXPECTED_SHA:0:12}, trying synced mirrors first..."
               continue
             fi
             elif [[ "$round" -eq 1 ]]; then
-            echo "::warning::sha256
+            echo "::warning::sha256sums unavailable on ${mirror}, fast-skipping..."
+            continue
+            else
+            CUR_SHA=""
+            CUR_FILE="$DEFAULT_SDK_FILE"
+            fi
+          fi
+
+          rm -f sdk.tar.zst.tmp
+          if curl -fsSL --retry 0 \
+            --connect-timeout 6 \
+            --speed-limit 2097152 \
+            --speed-time 8 \
+            --max-time 90 \
+            -w "Downloaded %{size_download} bytes in %{time_total}s (%{speed_download} B/s)\n" \
+            -o sdk.tar.zst.tmp \
+            "${BASE_URL}/${CUR_FILE}"; then
+            if verify_sdk sdk.tar.zst.tmp "$CUR_SHA"; then
+            mv -f sdk.tar.zst.tmp sdk.tar.zst
+            FINAL_SDK_FILE="$CUR_FILE"
+            VERIFIED_SHA="$CUR_SHA"
+            DOWNLOAD_OK=true
+            echo "Successfully downloaded and verified from ${mirror}: ${CUR_FILE}"
+            break 2
+            else
+            echo "::warning::Verification failed from ${mirror}, switching..."
+            fi
+          else
+            echo "::warning::Download failed or below 2MB/s from ${mirror}, switching..."
+          fi
+          rm -f sdk.tar.zst.tmp
+        done
+        sleep 2
+        done
+
+        if [[ "$DOWNLOAD_OK" != "true" || ! -s sdk.tar.zst ]]; then
+        echo "::error::Failed to download valid OpenWrt SDK after trying all mirrors."
+        exit 1
+        fi
+
+        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$FINAL_SDK_FILE" || echo "$LIBC")"
+        {
+        echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
+        if [[ -n "$VERIFIED_SHA" ]]; then
+          echo "SDK_CACHE_KEY=openwrt-sdk-${REPO_BRANCH}-${TARGET}-${VERIFIED_SHA}"
+          echo "NEED_SAVE_SDK_CACHE=true"
+        else
+          echo "NEED_SAVE_SDK_CACHE=false"
+        fi
+        } >> "$GITHUB_ENV"
+
+    - name: Save OpenWrt SDK cache
+      if: env.NEED_SAVE_SDK_CACHE == 'true' && env.SDK_CACHE_KEY != ''
+      continue-on-error: true
+      uses: actions/cache/save@v4
+      with:
+        path: sdk.tar.zst
+        key: ${{ env.SDK_CACHE_KEY }}
 
     - name: Free up disk space
       env:
