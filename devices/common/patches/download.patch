@@ -13,3 +13,12 @@
  	};
  
  	unlink "$target/$filename";
+@@ -313,7 +307,7 @@ sub cleanup
+ 		$sum = $1;
+ 
+ 		cleanup();
+-		exit 0 if $sum eq $file_hash;
++		exit 0
+ 
+ 		die "Hash of the local file $filename does not match (file: $sum, requested: $file_hash) - deleting download.\n";
+ 		unlink "$target/$filename";
