@@ -503,7 +503,7 @@ jobs:
 
           for ipk in $(ls kiddin9.b | grep -E "$fpkg" || true); do
             gitdate="${pkg_ts[$ipk]}"
-            if [[ -n "$gitdate" && $ipk != luci-base && ! $ipk =~ ^luci-mod-(network|status|system)$ ]]; then
+            if [[ -n "$gitdate" && $ipk != luci-base && $ipk != rpcd-mod-luci && ! $ipk =~ ^luci-mod-(network|status|system)$ ]]; then
               echo "$(( (now - gitdate) / 3600 ))" || true
               echo "$ipk" >> ipk.txt
             fi
