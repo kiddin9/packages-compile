@@ -273,7 +273,7 @@ jobs:
           rm -f sdk.tar.zst.tmp
           if curl -fsSL --retry 0 \
             --connect-timeout 6 \
-            --speed-limit 2097152 \
+            --speed-limit 1097152 \
             --speed-time 8 \
             --max-time 90 \
             -w "Downloaded %{size_download} bytes in %{time_total}s (%{speed_download} B/s)\n" \
@@ -290,7 +290,7 @@ jobs:
             echo "::warning::Verification failed from ${mirror}, switching..."
             fi
           else
-            echo "::warning::Download failed or below 2MB/s from ${mirror}, switching..."
+            echo "::warning::Download failed or below 1MB/s from ${mirror}, switching..."
           fi
           rm -f sdk.tar.zst.tmp
         done
