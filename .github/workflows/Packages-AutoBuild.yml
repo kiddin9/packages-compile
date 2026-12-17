@@ -168,7 +168,7 @@ jobs:
 
         {
         echo "REPO_BRANCH=${REPO_BRANCH}"
-        echo "LIBC=${LIBC}"
+        echo "SDK_LIBC=${LIBC}"
         echo "REL_DIR=${REL_DIR}"
         echo "DEFAULT_SDK_FILE=${DEFAULT_SDK_FILE}"
         echo "SDK_FILE=${SDK_FILE}"
@@ -302,7 +302,7 @@ jobs:
         exit 1
         fi
 
-        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$FINAL_SDK_FILE" || echo "$LIBC")"
+        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$FINAL_SDK_FILE" || echo "$SDK_LIBC")"
         {
         echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
         if [[ -n "$VERIFIED_SHA" ]]; then
