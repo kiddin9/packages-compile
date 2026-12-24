@@ -89,8 +89,8 @@ jobs:
         -H "Accept: application/vnd.github.everest-preview+json" \
         -H "Authorization: token ${{ env.REPO_TOKEN }}" \
         --data '{"event_type": "update"}'
-        sleep 165
-        echo "sleep 165"
+        sleep 90
+        echo "sleep 90"
         fi
         }
           curl \
