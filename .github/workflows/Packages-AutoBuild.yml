@@ -401,6 +401,22 @@ jobs:
         mixkey: ${{ env.CACHE_MIXKEY }}
         skip_saving: ${{ env.SKIP_CACHE_SAVE == 'true' }}
 
+    - name: Pack and save rust/host cache
+      if: steps.rust-cache.outputs.cache-hit != 'true'
+      run: |
+        if [ -f /mnt/openwrt/staging_dir/hostpkg/stamp/.rust_installed ]; then
+          cd /mnt/openwrt/staging_dir
+          tar -I "zstd -3" -cf "$GITHUB_WORKSPACE/rust-host.tar.zst" \
+            hostpkg/stamp/.rust* target-*/host
+        fi
+    
+    - name: Save rust/host cache
+      if: steps.rust-cache.outputs.cache-hit != 'true' && hashFiles('rust-host.tar.zst') != ''
+      uses: actions/cache/save@v4
+      with:
+        path: rust-host.tar.zst
+        key: rust-host-${{ matrix.target }}-${{ env.REPO_BRANCH }}-${{ hashFiles('openwrt/feeds/packages/lang/rust/Makefile') }}
+
     - name: SSH connection to Actions
       uses: owenthereal/action-upterm@v2
       if: contains(github.event.action, 'ssh')
@@ -524,6 +540,22 @@ jobs:
           fi
         fi
         echo "status=success" >> $GITHUB_ENV
+
+    - name: Pack and save rust/host cache
+      if: steps.rust-cache.outputs.cache-hit != 'true'
+      run: |
+        if [ -f /mnt/openwrt/staging_dir/hostpkg/stamp/.rust_installed ]; then
+          cd /mnt/openwrt/staging_dir
+          tar -I "zstd -3" -cf "$GITHUB_WORKSPACE/rust-host.tar.zst" \
+            hostpkg/stamp/.rust* target-*/host
+        fi
+    
+    - name: Save rust/host cache
+      if: steps.rust-cache.outputs.cache-hit != 'true' && hashFiles('rust-host.tar.zst') != ''
+      uses: actions/cache/save@v4
+      with:
+        path: rust-host.tar.zst
+        key: rust-host-${{ matrix.target }}-${{ env.REPO_BRANCH }}-${{ hashFiles('openwrt/feeds/packages/lang/rust/Makefile') }}
 
     - name: Check space usage
       run: df -hT
