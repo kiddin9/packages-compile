@@ -30,7 +30,7 @@ rm -Rf feeds/luci/modules/!(luci-base)
 rm -Rf feeds/packages/{admin,fonts,kernel,mail}
 rm -Rf feeds/packages/sound/!(shine)
 rm -Rf feeds/packages/multimedia/!(gstreamer1)
-rm -Rf feeds/packages/net/!(mosquitto|curl|unbound|strongswan)
+rm -Rf feeds/packages/net/!(mosquitto|curl|unbound)
 rm -Rf feeds/packages/lang/{php*,ruby,perl}
 rm -Rf feeds/packages/libs/avahi
 rm -Rf feeds/packages/utils/!(tar|xz|docker|dockerd|containerd|zstd|unzip|acl|lm-sensors|xxhash|runc|tini|attr|pcsc-lite)
@@ -41,6 +41,8 @@ rm -Rf feeds/base_root/package/network/services/!(ppp)
 rm -Rf feeds/base_root/package/system/!(opkg|ubus|uci|ca-certificates)
 rm -Rf feeds/base_root/package/kernel/!(cryptodev-linux|bpf-headers|mac80211|linux)
 #COMMENT
+
+mv -f feeds/kiddin9/strongswan feeds/packages/net/
 
 status=$(curl -H "Authorization: token $REPO_TOKEN" -s "https://api.github.com/repos/kiddin9/op-packages/actions/runs" | jq -r '.workflow_runs[0].status')
 while [[ "$status" == "in_progress" || "$status" == "queued" ]];do
