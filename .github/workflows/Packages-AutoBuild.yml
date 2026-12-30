@@ -36,586 +36,702 @@ jobs:
         target: ["${{ github.event.client_payload.target }}"]
 
     steps:
-    - name: Checkout
-      uses: actions/checkout@main
-      with:
-        fetch-depth: 0
+      - name: Checkout
+        uses: actions/checkout@main
+        with:
+          fetch-depth: 0
 
-    - name: Load Settings.ini
-      run: |
-        source "${{ github.workspace }}/devices/common/settings.ini"
-        echo "REPO_URL=${REPO_URL}" >> $GITHUB_ENV
-        echo "REPO_BRANCH=${REPO_BRANCH}" >> $GITHUB_ENV
-        echo "CONFIG_FILE=${CONFIG_FILE}" >> $GITHUB_ENV
-        echo "DIY_SH=${DIY_SH}" >> $GITHUB_ENV
-        echo "FREE_UP_DISK=${FREE_UP_DISK}" >> $GITHUB_ENV
-        echo "SSH_ACTIONS=${SSH_ACTIONS}" >> $GITHUB_ENV
-        echo "UPLOAD_BIN_DIR_FOR_ARTIFACT=${UPLOAD_BIN_DIR_FOR_ARTIFACT}" >> $GITHUB_ENV
-        echo "UPLOAD_FIRMWARE_FOR_ARTIFACT=${UPLOAD_FIRMWARE_FOR_ARTIFACT}" >> $GITHUB_ENV
-        echo "UPLOAD_FIRMWARE_FOR_RELEASE=${UPLOAD_FIRMWARE_FOR_RELEASE}" >> $GITHUB_ENV
-        echo "UPLOAD_FIRMWARE_TO_COWTRANSFER=${UPLOAD_FIRMWARE_TO_COWTRANSFER}" >> $GITHUB_ENV
-        echo "UPLOAD_FIRMWARE_TO_WETRANSFER=${UPLOAD_FIRMWARE_TO_WETRANSFER}" >> $GITHUB_ENV
-        if [[ "${{matrix.target}}" == arm_* ]]; then
-        echo "REPO_TOKEN=${{ secrets.TOKEN_KKKIDDING }}" >> $GITHUB_ENV
-        else
-        echo "REPO_TOKEN=${{ secrets.TOKEN_KKKKIDDIN }}" >> $GITHUB_ENV
-        fi
-        sed -i "1a REPO_TOKEN=${{ env.REPO_TOKEN }}" ${{ github.workspace }}/devices/common/custom.sh
-
-    - name: Free disk space
-      uses: coder-xiaomo/free-disk-space@main
-      if: ${{ contains(github.event.action, 'a-l') }}
-      with:
-        tool-cache: false
-        android: true
-        dotnet: true
-        haskell: true
-        large-packages: true
-        docker-images: true
-        swap-storage: true
-
-    - name: Free disk space
-      uses: coder-xiaomo/free-disk-space@main
-      if: ${{ !contains(github.event.action, 'a-l') }}
-      with:
-        tool-cache: false
-        android: true
-        dotnet: false
-        haskell: false
-        large-packages: false
-        docker-images: false
-        swap-storage: false
-
-    - name: Initialization environment
-      env:
-        DEBIAN_FRONTEND: noninteractive
-      run: |
-        sudo -E apt-get -qq update
-        sudo -E apt-get -qq install build-essential libncurses-dev zlib1g-dev gawk git \
-        gettext libssl-dev xsltproc rsync wget unzip \
-        llvm python3-pyelftools libpython3-dev aria2 jq qemu-utils rename \
-        libelf-dev libgmp3-dev libmpc-dev libfuse-dev bc autopoint upx dwarves ccache zstd
-        sudo -E apt-get -qq autoremove --purge
-        sudo -E apt-get -qq clean
-        sudo timedatectl set-timezone "Asia/Shanghai"
-
-    - name: Get current date
-      id: date
-      run: |
-        echo "date=$(date +'%m/%d_%Y_%H/%M')" >> $GITHUB_ENV
-        echo "date2=$(date +'%m/%d %Y')" >> $GITHUB_ENV
-        echo "date3=$(date +'%m.%d')" >> $GITHUB_ENV
-
-    - name: Probe OpenWrt SDK metadata
-      run: |
-        set -euo pipefail
-        REPO_BRANCH="25.12-SNAPSHOT"
-        TARGET="${{ matrix.target }}"
-        echo "Target: $TARGET | Branch: $REPO_BRANCH"
-
-        case "$TARGET" in
-        mipsel_24kc)           TARGET_SUB="ramips/mt7621";    LIBC="musl" ;;
-        mips_24kc)             TARGET_SUB="ath79/nand";     LIBC="musl" ;;
-        x86_64)              TARGET_SUB="x86/64";         LIBC="musl" ;;
-        i386_pentium4)         TARGET_SUB="x86/generic";    LIBC="musl" ;;
-        aarch64_generic)         TARGET_SUB="rockchip/armv8";   LIBC="musl" ;;
-        arm_arm1176jzf-s_vfp)    TARGET_SUB="bcm27xx/bcm2708";  LIBC="musl_eabi" ;;
-        arm_cortex-a15_neon-vfpv4) TARGET_SUB="ipq806x/generic";  LIBC="musl_eabi" ;;
-        arm_cortex-a5_vfpv4)     TARGET_SUB="at91/sama5";     LIBC="musl_eabi" ;;
-        aarch64_cortex-a72)      TARGET_SUB="bcm27xx/bcm2711";  LIBC="musl" ;;
-        aarch64_cortex-a53)      TARGET_SUB="mediatek/filogic"; LIBC="musl" ;;
-        arm_cortex-a7_neon-vfpv4)  TARGET_SUB="ipq40xx/generic";  LIBC="musl_eabi" ;;
-        arm_cortex-a9)         TARGET_SUB="bcm53xx/generic";  LIBC="musl_eabi" ;;
-        arm_cortex-a9_vfpv3-d16)   TARGET_SUB="mvebu/cortexa9";   LIBC="musl_eabi" ;;
-        aarch64_cortex-a76)      TARGET_SUB="bcm27xx/bcm2712";  LIBC="musl" ;;
-        riscv64_generic)         TARGET_SUB="siflower/sf21";    LIBC="musl" ;;
-        *)
-          echo "::error::Unsupported target: $TARGET"
-          exit 1
-          ;;
-        esac
-
-        REL_DIR="releases/${REPO_BRANCH}/targets/${TARGET_SUB}"
-        DEFAULT_SDK_FILE="openwrt-sdk-${REPO_BRANCH}-${TARGET_SUB//\//-}_gcc-14.3.0_${LIBC}.Linux-x86_64.tar.zst"
-
-        MIRRORS=(
-        "https://downloads.openwrt.org"
-        "https://mirrors.cicku.me/openwrt"
-        "https://ftp.halifax.rwth-aachen.de/openwrt"
-        "https://saimei.ftp.acc.umu.se/mirror/openwrt.org"
-        )
-
-        EXPECTED_SHA=""
-        SDK_FILE="$DEFAULT_SDK_FILE"
-        PREFERRED_MIRROR=""
-
-        for mirror in "${MIRRORS[@]}"; do
-        SUMS="$(curl -fsSL --connect-timeout 4 --max-time 6 "${mirror}/${REL_DIR}/sha256sums" 2>/dev/null || true)"
-        SDK_LINE="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); print $1, $2; exit }' <<< "$SUMS")"
-        if [[ -n "$SDK_LINE" ]]; then
-          EXPECTED_SHA="${SDK_LINE%% *}"
-          SDK_FILE="${SDK_LINE#* }"
-          PREFERRED_MIRROR="$mirror"
-          echo "Resolved upstream SDK from ${mirror}: ${SDK_FILE} (${EXPECTED_SHA})"
-          break
-        fi
-        echo "::warning::sha256sums unavailable on ${mirror}, trying next..."
-        done
-
-        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" || echo "$LIBC")"
-        SDK_CACHE_KEY=""
-        [[ -n "$EXPECTED_SHA" ]] && SDK_CACHE_KEY="openwrt-sdk-${REPO_BRANCH}-${TARGET}-${EXPECTED_SHA}"
-
-        {
-        echo "REPO_BRANCH=${REPO_BRANCH}"
-        echo "SDK_LIBC=${LIBC}"
-        echo "REL_DIR=${REL_DIR}"
-        echo "DEFAULT_SDK_FILE=${DEFAULT_SDK_FILE}"
-        echo "SDK_FILE=${SDK_FILE}"
-        echo "EXPECTED_SHA=${EXPECTED_SHA}"
-        echo "SDK_CACHE_KEY=${SDK_CACHE_KEY}"
-        echo "PREFERRED_MIRROR=${PREFERRED_MIRROR}"
-        echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
-        } >> "$GITHUB_ENV"
-
-    - name: Restore OpenWrt SDK cache
-      id: sdk-cache
-      if: env.SDK_CACHE_KEY != ''
-      uses: actions/cache/restore@v4
-      with:
-        path: sdk.tar.zst
-        key: ${{ env.SDK_CACHE_KEY }}
-
-    - name: Clone source code
-      env:
-        TOKEN_PRIMARY: ${{ secrets.TOKEN_KIDDIN9 }}
-        TOKEN_FALLBACK: ${{ github.token }}
-        GH_REPO: ${{ github.repository }}
-        CACHE_HIT: ${{ steps.sdk-cache.outputs.cache-hit }}
-      run: |
-        set -euo pipefail
-        TARGET="${{ matrix.target }}"
-
-        verify_sdk() {
-        local file="$1" expected_sha="$2"
-        [[ -s "$file" && $(stat -c%s "$file") -gt 10485760 ]] || return 1
-        if [[ -n "$expected_sha" ]]; then
-          local actual_sha
-          actual_sha="$(sha256sum "$file" | awk '{print $1}')"
-          if [[ "$actual_sha" == "$expected_sha" ]]; then
-            echo "SHA256 verified OK: $actual_sha"
-            return 0
-          fi
-          echo "::warning::SHA256 mismatch ($actual_sha != $expected_sha)"
-          return 1
-        fi
-        zstd -dc "$file" | { tar -tf - >/dev/null && cat >/dev/null; }
-        }
-
-        if [[ "$CACHE_HIT" == "true" ]]; then
-        if verify_sdk sdk.tar.zst "${EXPECTED_SHA:-}"; then
-          echo "SDK restored from Actions internal cache and verified, zero external download."
-          echo "NEED_SAVE_SDK_CACHE=false" >> "$GITHUB_ENV"
-          exit 0
-        fi
-        echo "::warning::Restored SDK cache failed verification, deleting corrupted cache entry..."
-        rm -f sdk.tar.zst
-        for tok in "${TOKEN_PRIMARY:-}" "${TOKEN_FALLBACK:-}"; do
-          [[ -n "$tok" && -n "${SDK_CACHE_KEY:-}" ]] || continue
-          GH_TOKEN="$tok" gh cache delete "$SDK_CACHE_KEY" -R "$GH_REPO" >/dev/null 2>&1 && break || true
-        done
-        fi
-
-        ALL_MIRRORS=(
-        "https://downloads.openwrt.org"
-        "https://mirrors.cicku.me/openwrt"
-        "https://ftp.halifax.rwth-aachen.de/openwrt"
-        "https://saimei.ftp.acc.umu.se/mirror/openwrt.org"
-        )
-
-        MIRRORS=()
-        [[ -n "${PREFERRED_MIRROR:-}" ]] && MIRRORS+=("$PREFERRED_MIRROR")
-        for m in "${ALL_MIRRORS[@]}"; do
-        [[ "$m" != "${PREFERRED_MIRROR:-}" ]] && MIRRORS+=("$m")
-        done
-
-        DOWNLOAD_OK=false
-        FINAL_SDK_FILE="${SDK_FILE:-$DEFAULT_SDK_FILE}"
-        VERIFIED_SHA=""
-
-        for round in 1 2; do
-        for mirror in "${MIRRORS[@]}"; do
-          BASE_URL="${mirror}/${REL_DIR}"
-          echo "[Round ${round}/2] Downloading from mirror: ${mirror}"
-
-          if [[ "$round" -eq 1 && "$mirror" == "${PREFERRED_MIRROR:-}" && -n "${EXPECTED_SHA:-}" ]]; then
-            CUR_SHA="$EXPECTED_SHA"
-            CUR_FILE="$SDK_FILE"
+      - name: Load Settings.ini
+        env:
+          TOKEN_ARM: ${{ secrets.TOKEN_KKKIDDING }}
+          TOKEN_DEFAULT: ${{ secrets.TOKEN_KKKKIDDIN }}
+        run: |
+          source "${{ github.workspace }}/devices/common/settings.ini"
+          echo "REPO_URL=${REPO_URL}" >> "$GITHUB_ENV"
+          echo "REPO_BRANCH=${REPO_BRANCH}" >> "$GITHUB_ENV"
+          echo "CONFIG_FILE=${CONFIG_FILE}" >> "$GITHUB_ENV"
+          echo "DIY_SH=${DIY_SH}" >> "$GITHUB_ENV"
+          echo "FREE_UP_DISK=${FREE_UP_DISK}" >> "$GITHUB_ENV"
+          echo "SSH_ACTIONS=${SSH_ACTIONS}" >> "$GITHUB_ENV"
+          echo "UPLOAD_BIN_DIR_FOR_ARTIFACT=${UPLOAD_BIN_DIR_FOR_ARTIFACT}" >> "$GITHUB_ENV"
+          echo "UPLOAD_FIRMWARE_FOR_ARTIFACT=${UPLOAD_FIRMWARE_FOR_ARTIFACT}" >> "$GITHUB_ENV"
+          echo "UPLOAD_FIRMWARE_FOR_RELEASE=${UPLOAD_FIRMWARE_FOR_RELEASE}" >> "$GITHUB_ENV"
+          echo "UPLOAD_FIRMWARE_TO_COWTRANSFER=${UPLOAD_FIRMWARE_TO_COWTRANSFER}" >> "$GITHUB_ENV"
+          echo "UPLOAD_FIRMWARE_TO_WETRANSFER=${UPLOAD_FIRMWARE_TO_WETRANSFER}" >> "$GITHUB_ENV"
+          if [[ "${{ matrix.target }}" == arm_* ]]; then
+            REPO_TOKEN_VAL="${TOKEN_ARM}"
           else
-            SUMS="$(curl -fsSL --connect-timeout 4 --max-time 6 "${BASE_URL}/sha256sums" 2>/dev/null || true)"
-            SDK_LINE="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); print $1, $2; exit }' <<< "$SUMS")"
+            REPO_TOKEN_VAL="${TOKEN_DEFAULT}"
+          fi
+          echo "REPO_TOKEN=${REPO_TOKEN_VAL}" >> "$GITHUB_ENV"
+          sed -i "1a REPO_TOKEN=${REPO_TOKEN_VAL}" "${{ github.workspace }}/devices/common/custom.sh"
+
+      - name: Free disk space
+        uses: coder-xiaomo/free-disk-space@main
+        if: ${{ contains(github.event.action, 'a-l') }}
+        with:
+          tool-cache: false
+          android: true
+          dotnet: true
+          haskell: true
+          large-packages: true
+          docker-images: true
+          swap-storage: true
+
+      - name: Free disk space
+        uses: coder-xiaomo/free-disk-space@main
+        if: ${{ !contains(github.event.action, 'a-l') }}
+        with:
+          tool-cache: false
+          android: true
+          dotnet: false
+          haskell: false
+          large-packages: false
+          docker-images: false
+          swap-storage: false
+
+      - name: Initialization environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -qq update
+          sudo -E apt-get -qq install build-essential libncurses-dev zlib1g-dev gawk git \
+            gettext libssl-dev xsltproc rsync wget unzip \
+            llvm python3-pyelftools libpython3-dev aria2 jq qemu-utils rename \
+            libelf-dev libgmp3-dev libmpc-dev libfuse-dev bc autopoint upx dwarves ccache zstd
+          sudo -E apt-get -qq autoremove --purge
+          sudo -E apt-get -qq clean
+          sudo timedatectl set-timezone "Asia/Shanghai"
+
+      - name: Get current date
+        id: date
+        run: |
+          echo "date=$(date +'%m/%d_%Y_%H/%M')" >> "$GITHUB_ENV"
+          echo "date2=$(date +'%m/%d %Y')" >> "$GITHUB_ENV"
+          echo "date3=$(date +'%m.%d')" >> "$GITHUB_ENV"
+
+      - name: Probe OpenWrt SDK metadata
+        run: |
+          set -euo pipefail
+
+          REPO_BRANCH="25.12-SNAPSHOT"
+          TARGET="${{ matrix.target }}"
+          echo "Target: $TARGET | Branch: $REPO_BRANCH"
+
+          case "$TARGET" in
+            mipsel_24kc)               TARGET_SUB="ramips/mt7621";    LIBC="musl" ;;
+            mips_24kc)                 TARGET_SUB="ath79/nand";       LIBC="musl" ;;
+            x86_64)                    TARGET_SUB="x86/64";           LIBC="musl" ;;
+            i386_pentium4)             TARGET_SUB="x86/generic";      LIBC="musl" ;;
+            aarch64_generic)           TARGET_SUB="rockchip/armv8";   LIBC="musl" ;;
+            arm_arm1176jzf-s_vfp)      TARGET_SUB="bcm27xx/bcm2708";  LIBC="musl_eabi" ;;
+            arm_cortex-a15_neon-vfpv4) TARGET_SUB="ipq806x/generic";  LIBC="musl_eabi" ;;
+            arm_cortex-a5_vfpv4)       TARGET_SUB="at91/sama5";       LIBC="musl_eabi" ;;
+            aarch64_cortex-a72)        TARGET_SUB="bcm27xx/bcm2711";  LIBC="musl" ;;
+            aarch64_cortex-a53)        TARGET_SUB="mediatek/filogic"; LIBC="musl" ;;
+            arm_cortex-a7_neon-vfpv4)  TARGET_SUB="ipq40xx/generic";  LIBC="musl_eabi" ;;
+            arm_cortex-a9)             TARGET_SUB="bcm53xx/generic";  LIBC="musl_eabi" ;;
+            arm_cortex-a9_vfpv3-d16)   TARGET_SUB="mvebu/cortexa9";   LIBC="musl_eabi" ;;
+            aarch64_cortex-a76)        TARGET_SUB="bcm27xx/bcm2712";  LIBC="musl" ;;
+            riscv64_generic)           TARGET_SUB="siflower/sf21";    LIBC="musl" ;;
+            *)
+              echo "::error::Unsupported target: $TARGET"
+              exit 1
+              ;;
+          esac
+
+          REL_DIR="releases/${REPO_BRANCH}/targets/${TARGET_SUB}"
+          DEFAULT_SDK_FILE="openwrt-sdk-${REPO_BRANCH}-${TARGET_SUB//\//-}_gcc-14.3.0_${LIBC}.Linux-x86_64.tar.zst"
+
+          MIRRORS=(
+            "https://downloads.openwrt.org"
+            "https://mirror-03.infra.openwrt.org"
+            "https://mirror.sjtu.edu.cn/openwrt"
+            "https://mirrors.ustc.edu.cn/openwrt"
+            "https://mirror.neolabs.kz/openwrt"
+          )
+
+          resolve_sdk_from_sums() {
+            local base_url="$1"
+            local tmp_sums http_code="" line="" rc=0
+            tmp_sums="$(mktemp)"
+
+            # 优先通过 Range 拉取末尾 512KB，跳过前面数 MB 的 kmods 列表
+            http_code="$(curl -sSL --range -524288 --connect-timeout 6 --max-time 20 \
+              -o "$tmp_sums" -w "%{http_code}" "${base_url}/sha256sums" 2>/dev/null)" || rc=$?
+
+            if [[ "$http_code" == "404" || "$http_code" == "000" ]]; then
+              rm -f "$tmp_sums"
+              return 1
+            fi
+
+            if [[ "$rc" -eq 0 && ( "$http_code" == "206" || "$http_code" == "200" ) ]]; then
+              line="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); m = $1 " " $2 } END { if (m) print m }' "$tmp_sums")"
+            fi
+
+            # 若镜像不支持 Range 或末尾未命中，回退到带压缩的全量拉取
+            if [[ -z "$line" ]] && ! [[ "$rc" -eq 0 && "$http_code" == "200" ]]; then
+              rc=0
+              http_code="$(curl -sSL --compressed --connect-timeout 8 --max-time 90 \
+                -o "$tmp_sums" -w "%{http_code}" "${base_url}/sha256sums" 2>/dev/null)" || rc=$?
+              if [[ "$rc" -eq 0 && "$http_code" == "200" ]]; then
+                line="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); m = $1 " " $2 } END { if (m) print m }' "$tmp_sums")"
+              fi
+            fi
+
+            rm -f "$tmp_sums"
+            if [[ -n "$line" ]]; then
+              printf '%s\n' "$line"
+              return 0
+            fi
+            return 1
+          }
+
+          EXPECTED_SHA=""
+          SDK_FILE="$DEFAULT_SDK_FILE"
+          PREFERRED_MIRROR=""
+
+          for mirror in "${MIRRORS[@]}"; do
+            SDK_LINE="$(resolve_sdk_from_sums "${mirror}/${REL_DIR}" || true)"
             if [[ -n "$SDK_LINE" ]]; then
-            CUR_SHA="${SDK_LINE%% *}"
-            CUR_FILE="${SDK_LINE#* }"
-            if [[ "$round" -eq 1 && -n "${EXPECTED_SHA:-}" && "$CUR_SHA" != "$EXPECTED_SHA" ]]; then
-              echo "::warning::Mirror ${mirror} not yet synced to ${EXPECTED_SHA:0:12}, trying synced mirrors first..."
-              continue
-            fi
-            elif [[ "$round" -eq 1 ]]; then
-            echo "::warning::sha256sums unavailable on ${mirror}, fast-skipping..."
-            continue
-            else
-            CUR_SHA=""
-            CUR_FILE="$DEFAULT_SDK_FILE"
-            fi
-          fi
-
-          rm -f sdk.tar.zst.tmp
-          if curl -fsSL --retry 0 \
-            --connect-timeout 6 \
-            --speed-limit 1097152 \
-            --speed-time 8 \
-            --max-time 90 \
-            -w "Downloaded %{size_download} bytes in %{time_total}s (%{speed_download} B/s)\n" \
-            -o sdk.tar.zst.tmp \
-            "${BASE_URL}/${CUR_FILE}"; then
-            if verify_sdk sdk.tar.zst.tmp "$CUR_SHA"; then
-            mv -f sdk.tar.zst.tmp sdk.tar.zst
-            FINAL_SDK_FILE="$CUR_FILE"
-            VERIFIED_SHA="$CUR_SHA"
-            DOWNLOAD_OK=true
-            echo "Successfully downloaded and verified from ${mirror}: ${CUR_FILE}"
-            break 2
-            else
-            echo "::warning::Verification failed from ${mirror}, switching..."
-            fi
-          else
-            echo "::warning::Download failed or below 1MB/s from ${mirror}, switching..."
-          fi
-          rm -f sdk.tar.zst.tmp
-        done
-        sleep 2
-        done
-
-        if [[ "$DOWNLOAD_OK" != "true" || ! -s sdk.tar.zst ]]; then
-        echo "::error::Failed to download valid OpenWrt SDK after trying all mirrors."
-        exit 1
-        fi
-
-        SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$FINAL_SDK_FILE" || echo "$SDK_LIBC")"
-        {
-        echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
-        if [[ -n "$VERIFIED_SHA" ]]; then
-          echo "SDK_CACHE_KEY=openwrt-sdk-${REPO_BRANCH}-${TARGET}-${VERIFIED_SHA}"
-          echo "NEED_SAVE_SDK_CACHE=true"
-        else
-          echo "NEED_SAVE_SDK_CACHE=false"
-        fi
-        } >> "$GITHUB_ENV"
-
-    - name: Save OpenWrt SDK cache
-      if: env.NEED_SAVE_SDK_CACHE == 'true' && env.SDK_CACHE_KEY != ''
-      continue-on-error: true
-      uses: actions/cache/save@v4
-      with:
-        path: sdk.tar.zst
-        key: ${{ env.SDK_CACHE_KEY }}
-
-    - name: Free up disk space
-      env:
-        DEBIAN_FRONTEND: noninteractive
-      run: |
-        sudo mkdir -p -m 777 openwrt /mnt/openwrt/staging_dir /mnt/openwrt/build_dir /mnt/openwrt/bin /mnt/openwrt/dl
-        ln -sf /mnt/openwrt/build_dir openwrt/build_dir
-        ln -sf /mnt/openwrt/staging_dir openwrt/staging_dir
-        ln -sf /mnt/openwrt/dl openwrt/dl
-        df -hT
-
-    - name: Load custom configuration
-      run: |
-        function git_clone_path() {
-          trap 'rm -rf "$tmpdir"' EXIT
-          branch="$1" rurl="$2" mv="$3"
-          [[ "$mv" != "mv" ]] && shift 2 || shift 3
-          rootdir="$PWD"
-          tmpdir="$(mktemp -d)" || exit 1
-          if [ ${#branch} -lt 10 ]; then
-            git clone -b "$branch" --depth 1 --filter=blob:none --sparse "$rurl" "$tmpdir"
-            cd "$tmpdir"
-          else
-            git clone --filter=blob:none --sparse "$rurl" "$tmpdir"
-            cd "$tmpdir"
-            git checkout $branch
-          fi
-          if [ "$?" != 0 ]; then
-            echo "error on $rurl"
-            exit 1
-          fi
-          git sparse-checkout init --cone
-          git sparse-checkout set $@
-          [[ "$mv" != "mv" ]] && cp -rn ./* $rootdir/ || mv -n $@/* $rootdir/$@/
-          cd $rootdir
-        }
-        export -f git_clone_path
-        mkdir -p openwrt
-        tar -xf sdk.tar.zst -C openwrt
-        cd openwrt
-        cp -arf ./openwrt-sdk*/. ./ 2>/dev/null || true
-        cp -arf ./openwrt-sdk*/build_dir/. ./build_dir/ || true
-        cp -arf ./openwrt-sdk*/staging_dir/. ./staging_dir/ || true
-        rm -rf openwrt-sdk* ../sdk.tar.zst
-        cp -rf ../devices ./
-        cp -rf devices/common/. ./
-        cp -rf devices/${{matrix.target}}/. ./
-        chmod -R +x devices/* || true
-        /bin/bash "devices/common/custom.sh"
-        if [ -f "devices/${{matrix.target}}/custom.sh" ]; then
-          /bin/bash "devices/${{matrix.target}}/custom.sh"
-        fi
-        find "devices/common/patches" -type f -name '*.patch' -print0 | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' -p1 -E -F 1 --no-backup-if-mismatch -i '%'"
-        if [ -n "$(ls -A "devices/${{matrix.target}}/patches" 2>/dev/null)" ]; then
-          find "devices/${{matrix.target}}/patches" -type f -name '*.patch' -print0 | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' -p1 -E -F 1 --no-backup-if-mismatch -i '%'"
-        fi
-        cp -Rf ./diy/* ./ || true
-        sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
-        if [[ " ${{ github.event.action }} " == *" nocache "* ]]; then
-          sed -i '/^CONFIG_CCACHE=/d' .config
-        elif [ -f feeds/packages/lang/rust/Makefile ] && ! grep -q 'build\.ccache' feeds/packages/lang/rust/Makefile; then
-          sed -i '/llvm\.download-ci-llvm/a\\t--set=build.ccache=true \\' feeds/packages/lang/rust/Makefile
-        fi
-        if [ -f "devices/${{matrix.target}}/.config" ]; then
-          echo >> .config
-          cat devices/${{matrix.target}}/.config >> .config
-        fi
-        make defconfig
-
-    - name: Cache OpenWrt Build
-      id: cachewrt
-      uses: stupidloud/cachewrtbuild@main
-      if: ${{ !contains(github.event.action, 'nocache') }}
-      with:
-        ccache: true
-        toolchain: false
-        skip: false
-        prefix: openwrt
-        mixkey: ${{ env.CACHE_MIXKEY }}
-        skip_saving: ${{ env.SKIP_CACHE_SAVE == 'true' }}
-
-    - name: Pack and save rust/host cache
-      if: steps.rust-cache.outputs.cache-hit != 'true'
-      run: |
-        if [ -f /mnt/openwrt/staging_dir/hostpkg/stamp/.rust_installed ]; then
-          cd /mnt/openwrt/staging_dir
-          tar -I "zstd -3" -cf "$GITHUB_WORKSPACE/rust-host.tar.zst" \
-            hostpkg/stamp/.rust* target-*/host
-        fi
-    
-    - name: Save rust/host cache
-      if: steps.rust-cache.outputs.cache-hit != 'true' && hashFiles('rust-host.tar.zst') != ''
-      uses: actions/cache/save@v4
-      with:
-        path: rust-host.tar.zst
-        key: rust-host-${{ matrix.target }}-${{ env.REPO_BRANCH }}-${{ hashFiles('openwrt/feeds/packages/lang/rust/Makefile') }}
-
-    - name: SSH connection to Actions
-      uses: owenthereal/action-upterm@v2
-      if: contains(github.event.action, 'ssh')
-      with:
-        limit-access-to-actor: true
-
-    - name: Prepare
-      run: |
-        cd openwrt
-        if [[ " ${{ github.event.action }} " != *" nocache "* ]] && command -v ccache >/dev/null 2>&1; then
-          mkdir -p .ccache
-          cat > .ccache/ccache.conf << 'EOF'
-        max_size = 1.5G
-        compiler_check = %compiler% -dumpmachine; %compiler% -dumpversion
-        hash_dir = false
-        sloppiness = file_macro,locale,time_macros,include_file_mtime,include_file_ctime
-        EOF
-          CCACHE_DIR="$PWD/.ccache" ccache -z
-          CCACHE_DIR="$PWD/.ccache" ccache -s
-        fi
-        mv -f package/feeds/kiddin9 kiddin9.b
-        mkdir package/feeds/kiddin9
-        mv -fv kiddin9.b/{wxbase,lib*,rapidjson,jpcre2,toml11,quickjspp,qt*,libdouble*,upx,node-pnpm} package/feeds/kiddin9/ || true
-        df -hT
-
-    - name: Compile the firmware
-      run: |
-        cd openwrt
-        echo -e "$(($(nproc)+1)) thread compile"
-        fpkg="$(echo "${{github.event.action}}" | sed -e 's/\(aarch64_generic\|x86_64\|i386_pentium4\|arm_arm1176jzf-s_vfp\|aarch64_cortex-a72\|aarch64_cortex-a76\|arm_cortex-a7\|arm_cortex-a7_neon-vfpv4\|arm_cortex-a9\|arm_cortex-a15_neon-vfpv4\|arm_cortex-a5_vfpv4\|mipsel_24kc\|mips_24kc\|aarch64_cortex-a53\|arm_xscale\|arm_cortex-a9_vfpv3-d16\|riscv64_generic\| [0-9][0-9.]*\| ssh\| noser\| cw\| nocache\| cleancache\| all\| lang\)//g' | sed -e 's/ //g')"
-        echo "FPKG=$fpkg" >> $GITHUB_ENV
-        during="$(echo "${{github.event.action}}" | grep -o -E ' [0-9][0-9.]*' | sed -e 's/ //' || true)"
-        function comp(){
-          echo "compile $ipk"
-          cp -rf kiddin9.b/$ipk* package/feeds/kiddin9/
-          if [[ $ipk != luci-app-* ]]; then
-            make package/$ipk/compile -j$(($(nproc)+1)) || {
-              echo "::group::Full build error log for $ipk"
-              make package/$ipk/compile -j1 V=s 2>&1 | tee error_$ipk.log || true
-              echo "::endgroup::"
-              echo "=== Last 50 lines of error_$ipk.log ==="
-              tail -n 50 error_$ipk.log
-            }
-          else
-            make -k -i package/$ipk/compile -j$(($(nproc)+1))
-          fi
-        }
-        if [[ "$fpkg" && ! "$during" ]]; then
-          for ipk in $(ls kiddin9.b | grep -E "$fpkg" || true); do
-            comp
-          done
-        else
-          now=$(date +%s)
-          [ "$during" ] || during="1.1"
-          durings=$(echo "$during*60*60*24" | bc)
-          cutoff=$((now - ${durings%.*} + 1))
-
-          REPO_TOKEN="${{ env.REPO_TOKEN }}"
-          clone_ok=false
-          for token in "${{ secrets.TOKEN_KIDDIN9 }}" "$REPO_TOKEN" "${{ secrets.TEMPGITHUBK }}" ""; do
-            rm -rf /tmp/op-packages.git
-            if [ -n "$token" ]; then
-              repo_url="https://oauth2:${token}@github.com/kiddin9/op-packages.git"
-            else
-              repo_url="https://github.com/kiddin9/op-packages.git"
-            fi
-            if GIT_TERMINAL_PROMPT=0 git clone --bare --filter=tree:0 --single-branch "$repo_url" /tmp/op-packages.git; then
-              clone_ok=true
+              EXPECTED_SHA="${SDK_LINE%% *}"
+              SDK_FILE="${SDK_LINE#* }"
+              PREFERRED_MIRROR="$mirror"
+              echo "Resolved upstream SDK from ${mirror}: ${SDK_FILE} (${EXPECTED_SHA})"
               break
             fi
+            echo "::warning::sha256sums unavailable on ${mirror}, trying next..."
           done
-          if [ "$clone_ok" != true ]; then
-            echo "Failed to clone kiddin9/op-packages"
+
+          SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" || echo "$LIBC")"
+          SDK_CACHE_KEY=""
+          if [[ -n "$EXPECTED_SHA" ]]; then
+            SDK_CACHE_KEY="openwrt-sdk-${REPO_BRANCH}-${TARGET}-${EXPECTED_SHA}"
+          fi
+
+          {
+            echo "REPO_BRANCH=${REPO_BRANCH}"
+            echo "SDK_LIBC=${LIBC}"
+            echo "REL_DIR=${REL_DIR}"
+            echo "DEFAULT_SDK_FILE=${DEFAULT_SDK_FILE}"
+            echo "SDK_FILE=${SDK_FILE}"
+            echo "EXPECTED_SHA=${EXPECTED_SHA}"
+            echo "SDK_CACHE_KEY=${SDK_CACHE_KEY}"
+            echo "PREFERRED_MIRROR=${PREFERRED_MIRROR}"
+            echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
+          } >> "$GITHUB_ENV"
+
+      - name: Restore OpenWrt SDK cache
+        id: sdk-cache
+        if: env.SDK_CACHE_KEY != ''
+        uses: actions/cache/restore@v4
+        with:
+          path: sdk.tar.zst
+          key: ${{ env.SDK_CACHE_KEY }}
+
+      - name: Clone source code
+        env:
+          TOKEN_PRIMARY: ${{ secrets.TOKEN_KIDDIN9 }}
+          TOKEN_FALLBACK: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          CACHE_HIT: ${{ steps.sdk-cache.outputs.cache-hit }}
+        run: |
+          set -euo pipefail
+          TARGET="${{ matrix.target }}"
+
+          verify_sdk() {
+            local file="$1" expected_sha="$2"
+            [[ -s "$file" && $(stat -c%s "$file") -gt 10485760 ]] || return 1
+            if [[ -n "$expected_sha" ]]; then
+              local actual_sha
+              actual_sha="$(sha256sum "$file" | awk '{print $1}')"
+              if [[ "$actual_sha" == "$expected_sha" ]]; then
+                echo "SHA256 verified OK: $actual_sha"
+                return 0
+              fi
+              echo "::warning::SHA256 mismatch ($actual_sha != $expected_sha)"
+              return 1
+            fi
+            zstd -dc "$file" | { tar -tf - >/dev/null && cat >/dev/null; }
+          }
+
+          resolve_sdk_from_sums() {
+            local base_url="$1"
+            local tmp_sums http_code="" line="" rc=0
+            tmp_sums="$(mktemp)"
+
+            http_code="$(curl -sSL --range -524288 --connect-timeout 6 --max-time 20 \
+              -o "$tmp_sums" -w "%{http_code}" "${base_url}/sha256sums" 2>/dev/null)" || rc=$?
+
+            if [[ "$http_code" == "404" || "$http_code" == "000" ]]; then
+              rm -f "$tmp_sums"
+              return 1
+            fi
+
+            if [[ "$rc" -eq 0 && ( "$http_code" == "206" || "$http_code" == "200" ) ]]; then
+              line="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); m = $1 " " $2 } END { if (m) print m }' "$tmp_sums")"
+            fi
+
+            if [[ -z "$line" ]] && ! [[ "$rc" -eq 0 && "$http_code" == "200" ]]; then
+              rc=0
+              http_code="$(curl -sSL --compressed --connect-timeout 8 --max-time 90 \
+                -o "$tmp_sums" -w "%{http_code}" "${base_url}/sha256sums" 2>/dev/null)" || rc=$?
+              if [[ "$rc" -eq 0 && "$http_code" == "200" ]]; then
+                line="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); m = $1 " " $2 } END { if (m) print m }' "$tmp_sums")"
+              fi
+            fi
+
+            rm -f "$tmp_sums"
+            if [[ -n "$line" ]]; then
+              printf '%s\n' "$line"
+              return 0
+            fi
+            return 1
+          }
+
+          download_sdk_file() {
+            local url="$1" out="$2" aria_rc=0
+            rm -f "$out" "${out}.aria2"
+            if command -v aria2c >/dev/null 2>&1; then
+              aria2c --allow-overwrite=true --auto-file-renaming=false \
+                --summary-interval=10 --console-log-level=warn \
+                -x 4 -s 4 -k 1M \
+                --connect-timeout=10 --timeout=30 \
+                --max-tries=3 --retry-wait=2 \
+                --lowest-speed-limit=30K \
+                -d "$(dirname "$out")" -o "$(basename "$out")" \
+                "$url" || aria_rc=$?
+              if [[ "$aria_rc" -eq 0 && -s "$out" ]]; then
+                return 0
+              fi
+              rm -f "$out" "${out}.aria2"
+              # 退出码 3 表示 HTTP 404，直接切源，无需再用 curl 重试同一镜像
+              if [[ "$aria_rc" -eq 3 ]]; then
+                return 22
+              fi
+            fi
+            curl -fL --retry 2 --retry-delay 2 \
+              --connect-timeout 10 \
+              --speed-limit 30720 \
+              --speed-time 30 \
+              --max-time 600 \
+              -w "Downloaded %{size_download} bytes in %{time_total}s (%{speed_download} B/s)\n" \
+              -o "$out" \
+              "$url"
+          }
+
+          if [[ "$CACHE_HIT" == "true" ]]; then
+            if verify_sdk sdk.tar.zst "${EXPECTED_SHA:-}"; then
+              echo "SDK restored from Actions internal cache and verified, zero external download."
+              echo "NEED_SAVE_SDK_CACHE=false" >> "$GITHUB_ENV"
+              exit 0
+            fi
+            echo "::warning::Restored SDK cache failed verification, deleting corrupted cache entry..."
+            rm -f sdk.tar.zst
+            for tok in "${TOKEN_PRIMARY:-}" "${TOKEN_FALLBACK:-}"; do
+              [[ -n "$tok" && -n "${SDK_CACHE_KEY:-}" ]] || continue
+              GH_TOKEN="$tok" gh cache delete "$SDK_CACHE_KEY" -R "$GH_REPO" >/dev/null 2>&1 && break || true
+            done
+          fi
+
+          ALL_MIRRORS=(
+            "https://downloads.openwrt.org"
+            "https://mirror-03.infra.openwrt.org"
+            "https://mirror.sjtu.edu.cn/openwrt"
+            "https://mirrors.ustc.edu.cn/openwrt"
+            "https://mirror.neolabs.kz/openwrt"
+          )
+
+          MIRRORS=()
+          if [[ -n "${PREFERRED_MIRROR:-}" ]]; then
+            MIRRORS+=("$PREFERRED_MIRROR")
+          fi
+          for m in "${ALL_MIRRORS[@]}"; do
+            if [[ "$m" != "${PREFERRED_MIRROR:-}" ]]; then
+              MIRRORS+=("$m")
+            fi
+          done
+
+          DOWNLOAD_OK=false
+          FINAL_SDK_FILE="${SDK_FILE:-$DEFAULT_SDK_FILE}"
+          VERIFIED_SHA=""
+
+          for round in 1 2; do
+            for mirror in "${MIRRORS[@]}"; do
+              BASE_URL="${mirror}/${REL_DIR}"
+              echo "[Round ${round}/2] Downloading from mirror: ${mirror}"
+
+              if [[ "$round" -eq 1 && "$mirror" == "${PREFERRED_MIRROR:-}" && -n "${EXPECTED_SHA:-}" ]]; then
+                CUR_SHA="$EXPECTED_SHA"
+                CUR_FILE="$SDK_FILE"
+              else
+                SDK_LINE="$(resolve_sdk_from_sums "$BASE_URL" || true)"
+                if [[ -n "$SDK_LINE" ]]; then
+                  CUR_SHA="${SDK_LINE%% *}"
+                  CUR_FILE="${SDK_LINE#* }"
+                  if [[ "$round" -eq 1 && -n "${EXPECTED_SHA:-}" && "$CUR_SHA" != "$EXPECTED_SHA" ]]; then
+                    echo "::warning::Mirror ${mirror} not yet synced to ${EXPECTED_SHA:0:12}, trying synced mirrors first..."
+                    continue
+                  fi
+                elif [[ "$round" -eq 1 ]]; then
+                  echo "::warning::sha256sums unavailable on ${mirror}, fast-skipping..."
+                  continue
+                else
+                  CUR_SHA=""
+                  CUR_FILE="$DEFAULT_SDK_FILE"
+                fi
+              fi
+
+              if download_sdk_file "${BASE_URL}/${CUR_FILE}" "sdk.tar.zst.tmp"; then
+                if verify_sdk sdk.tar.zst.tmp "$CUR_SHA"; then
+                  mv -f sdk.tar.zst.tmp sdk.tar.zst
+                  FINAL_SDK_FILE="$CUR_FILE"
+                  VERIFIED_SHA="$CUR_SHA"
+                  DOWNLOAD_OK=true
+                  echo "Successfully downloaded and verified from ${mirror}: ${CUR_FILE}"
+                  break 2
+                else
+                  echo "::warning::Verification failed from ${mirror}, switching..."
+                fi
+              else
+                echo "::warning::Download failed from ${mirror}, switching..."
+              fi
+              rm -f sdk.tar.zst.tmp sdk.tar.zst.tmp.aria2
+            done
+            sleep 2
+          done
+
+          if [[ "$DOWNLOAD_OK" != "true" || ! -s sdk.tar.zst ]]; then
+            echo "::error::Failed to download valid OpenWrt SDK after trying all mirrors."
             exit 1
           fi
 
-          pkg_log=$(
-            GIT_TERMINAL_PROMPT=0 git -c core.quotepath=false -C /tmp/op-packages.git \
-              log --first-parent -m --no-renames --since="@$cutoff" --format="@%ct" --name-only
-          )
-          rm -rf /tmp/op-packages.git
-
-          declare -A pkg_ts
-          while read -r pkg ts; do
-            if [ -n "$pkg" ]; then
-              pkg_ts["$pkg"]="$ts"
+          SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$FINAL_SDK_FILE" || echo "$SDK_LIBC")"
+          {
+            echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
+            if [[ -n "$VERIFIED_SHA" ]]; then
+              echo "SDK_CACHE_KEY=openwrt-sdk-${REPO_BRANCH}-${TARGET}-${VERIFIED_SHA}"
+              echo "NEED_SAVE_SDK_CACHE=true"
+            else
+              echo "NEED_SAVE_SDK_CACHE=false"
             fi
-          done < <(
-            printf '%s\n' "$pkg_log" | awk -v cutoff="$cutoff" '
-              /^@/ { ts = substr($0, 2) + 0; next }
-              NF && ts >= cutoff {
-                split($0, a, "/")
-                if (!(a[1] in seen)) {
-                  seen[a[1]] = 1
-                  print a[1], ts
-                }
+          } >> "$GITHUB_ENV"
+
+      - name: Save OpenWrt SDK cache
+        if: env.NEED_SAVE_SDK_CACHE == 'true' && env.SDK_CACHE_KEY != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: sdk.tar.zst
+          key: ${{ env.SDK_CACHE_KEY }}
+
+      - name: Free up disk space
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo mkdir -p -m 777 openwrt /mnt/openwrt/staging_dir /mnt/openwrt/build_dir /mnt/openwrt/bin /mnt/openwrt/dl
+          ln -sf /mnt/openwrt/build_dir openwrt/build_dir
+          ln -sf /mnt/openwrt/staging_dir openwrt/staging_dir
+          ln -sf /mnt/openwrt/dl openwrt/dl
+          df -hT
+
+      - name: Load custom configuration
+        run: |
+          function git_clone_path() {
+            trap 'rm -rf "$tmpdir"' EXIT
+            branch="$1" rurl="$2" mv="$3"
+            [[ "$mv" != "mv" ]] && shift 2 || shift 3
+            rootdir="$PWD"
+            tmpdir="$(mktemp -d)" || exit 1
+            if [ ${#branch} -lt 10 ]; then
+              git clone -b "$branch" --depth 1 --filter=blob:none --sparse "$rurl" "$tmpdir"
+              cd "$tmpdir"
+            else
+              git clone --filter=blob:none --sparse "$rurl" "$tmpdir"
+              cd "$tmpdir"
+              git checkout $branch
+            fi
+            if [ "$?" != 0 ]; then
+              echo "error on $rurl"
+              exit 1
+            fi
+            git sparse-checkout init --cone
+            git sparse-checkout set $@
+            [[ "$mv" != "mv" ]] && cp -rn ./* $rootdir/ || mv -n $@/* $rootdir/$@/
+            cd $rootdir
+          }
+          export -f git_clone_path
+
+          mkdir -p openwrt
+          tar -xf sdk.tar.zst -C openwrt
+          cd openwrt
+          cp -arf ./openwrt-sdk*/. ./ 2>/dev/null || true
+          cp -arf ./openwrt-sdk*/build_dir/. ./build_dir/ || true
+          cp -arf ./openwrt-sdk*/staging_dir/. ./staging_dir/ || true
+          rm -rf openwrt-sdk* ../sdk.tar.zst
+
+          cp -rf ../devices ./
+          cp -rf devices/common/. ./
+          cp -rf devices/${{matrix.target}}/. ./
+          chmod -R +x devices/* || true
+          /bin/bash "devices/common/custom.sh"
+          if [ -f "devices/${{matrix.target}}/custom.sh" ]; then
+            /bin/bash "devices/${{matrix.target}}/custom.sh"
+          fi
+          find "devices/common/patches" -type f -name '*.patch' -print0 | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' -p1 -E -F 1 --no-backup-if-mismatch -i '%'"
+          if [ -n "$(ls -A "devices/${{matrix.target}}/patches" 2>/dev/null)" ]; then
+            find "devices/${{matrix.target}}/patches" -type f -name '*.patch' -print0 | sort -z | xargs -I % -t -0 -n 1 sh -c "patch -d './' -p1 -E -F 1 --no-backup-if-mismatch -i '%'"
+          fi
+          cp -Rf ./diy/* ./ || true
+          sed -i 's/--set=llvm\.download-ci-llvm=true/--set=llvm.download-ci-llvm=false/' feeds/packages/lang/rust/Makefile
+          if [[ " ${{ github.event.action }} " == *" nocache "* ]]; then
+            sed -i '/^CONFIG_CCACHE=/d' .config
+          elif [ -f feeds/packages/lang/rust/Makefile ] && ! grep -q 'build\.ccache' feeds/packages/lang/rust/Makefile; then
+            sed -i '/llvm\.download-ci-llvm/a\\t--set=build.ccache=true \\' feeds/packages/lang/rust/Makefile
+          fi
+          if [ -f "devices/${{matrix.target}}/.config" ]; then
+            echo >> .config
+            cat devices/${{matrix.target}}/.config >> .config
+          fi
+          make defconfig
+
+      - name: Cache OpenWrt Build
+        id: cachewrt
+        uses: stupidloud/cachewrtbuild@main
+        if: ${{ !contains(github.event.action, 'nocache') }}
+        with:
+          ccache: true
+          toolchain: false
+          skip: false
+          prefix: openwrt
+          mixkey: ${{ env.CACHE_MIXKEY }}
+          skip_saving: ${{ env.SKIP_CACHE_SAVE == 'true' }}
+
+      - name: Restore rust/host cache
+        id: rust-cache
+        if: ${{ !contains(github.event.action, 'nocache') }}
+        uses: actions/cache/restore@v4
+        with:
+          path: rust-host.tar.zst
+          key: rust-host-${{ matrix.target }}-${{ env.REPO_BRANCH }}-${{ hashFiles('openwrt/feeds/packages/lang/rust/Makefile') }}
+
+      - name: Unpack rust/host cache
+        if: ${{ !contains(github.event.action, 'nocache') && steps.rust-cache.outputs.cache-hit == 'true' }}
+        run: |
+          mkdir -p /mnt/openwrt/staging_dir
+          tar -I zstd -xf "$GITHUB_WORKSPACE/rust-host.tar.zst" -C /mnt/openwrt/staging_dir
+          rm -f "$GITHUB_WORKSPACE/rust-host.tar.zst"
+
+      - name: SSH connection to Actions
+        uses: owenthereal/action-upterm@v2
+        if: contains(github.event.action, 'ssh')
+        with:
+          limit-access-to-actor: true
+
+      - name: Prepare
+        run: |
+          cd openwrt
+          if [[ " ${{ github.event.action }} " != *" nocache "* ]] && command -v ccache >/dev/null 2>&1; then
+            mkdir -p .ccache
+            cat > .ccache/ccache.conf << 'EOF'
+          max_size = 1.5G
+          compiler_check = %compiler% -dumpmachine; %compiler% -dumpversion
+          hash_dir = false
+          sloppiness = file_macro,locale,time_macros,include_file_mtime,include_file_ctime
+          EOF
+            CCACHE_DIR="$PWD/.ccache" ccache -z
+            CCACHE_DIR="$PWD/.ccache" ccache -s
+          fi
+          mv -f package/feeds/kiddin9 kiddin9.b
+          mkdir package/feeds/kiddin9
+          mv -fv kiddin9.b/{wxbase,lib*,rapidjson,jpcre2,toml11,quickjspp,qt*,libdouble*,upx,node-pnpm} package/feeds/kiddin9/ || true
+          df -hT
+
+      - name: Compile the firmware
+        run: |
+          cd openwrt
+          echo -e "$(($(nproc)+1)) thread compile"
+          fpkg="$(echo "${{github.event.action}}" | sed -e 's/\(aarch64_generic\|x86_64\|i386_pentium4\|arm_arm1176jzf-s_vfp\|aarch64_cortex-a72\|aarch64_cortex-a76\|arm_cortex-a7\|arm_cortex-a7_neon-vfpv4\|arm_cortex-a9\|arm_cortex-a15_neon-vfpv4\|arm_cortex-a5_vfpv4\|mipsel_24kc\|mips_24kc\|aarch64_cortex-a53\|arm_xscale\|arm_cortex-a9_vfpv3-d16\|riscv64_generic\| [0-9][0-9.]*\| ssh\| noser\| cw\| nocache\| cleancache\| all\| lang\)//g' | sed -e 's/ //g')"
+          echo "FPKG=$fpkg" >> "$GITHUB_ENV"
+          during="$(echo "${{github.event.action}}" | grep -o -E ' [0-9][0-9.]*' | sed -e 's/ //' || true)"
+
+          function comp() {
+            echo "compile $ipk"
+            cp -rf kiddin9.b/$ipk* package/feeds/kiddin9/
+            if [[ $ipk != luci-app-* ]]; then
+              make package/$ipk/compile -j$(($(nproc)+1)) || {
+                echo "::group::Full build error log for $ipk"
+                make package/$ipk/compile -j1 V=s 2>&1 | tee error_$ipk.log || true
+                echo "::endgroup::"
+                echo "=== Last 50 lines of error_$ipk.log ==="
+                tail -n 50 error_$ipk.log
               }
-            '
-          )
-
-          for ipk in $(ls kiddin9.b | grep -E "$fpkg" || true); do
-            gitdate="${pkg_ts[$ipk]}"
-            if [[ -n "$gitdate" && $ipk != luci-base && $ipk != rpcd-mod-luci && ! $ipk =~ ^luci-mod-(network|status|system)$ ]]; then
-              echo "$(( (now - gitdate) / 3600 ))" || true
-              echo "$ipk" >> ipk.txt
+            else
+              make -k -i package/$ipk/compile -j$(($(nproc)+1))
             fi
-          done
-          if [ -f ipk.txt ]; then
-            for ipk in $(cat ipk.txt); do
+          }
+
+          if [[ "$fpkg" && ! "$during" ]]; then
+            for ipk in $(ls kiddin9.b | grep -E "$fpkg" || true); do
               comp
             done
+          else
+            now=$(date +%s)
+            [ "$during" ] || during="1.1"
+            durings=$(echo "$during*60*60*24" | bc)
+            cutoff=$((now - ${durings%.*} + 1))
+
+            REPO_TOKEN="${{ env.REPO_TOKEN }}"
+            clone_ok=false
+            for token in "${{ secrets.TOKEN_KIDDIN9 }}" "$REPO_TOKEN" "${{ secrets.TEMPGITHUBK }}" ""; do
+              rm -rf /tmp/op-packages.git
+              if [ -n "$token" ]; then
+                repo_url="https://oauth2:${token}@github.com/kiddin9/op-packages.git"
+              else
+                repo_url="https://github.com/kiddin9/op-packages.git"
+              fi
+              if GIT_TERMINAL_PROMPT=0 git clone --bare --filter=tree:0 --single-branch "$repo_url" /tmp/op-packages.git; then
+                clone_ok=true
+                break
+              fi
+            done
+            if [ "$clone_ok" != true ]; then
+              echo "Failed to clone kiddin9/op-packages"
+              exit 1
+            fi
+
+            pkg_log=$(
+              GIT_TERMINAL_PROMPT=0 git -c core.quotepath=false -C /tmp/op-packages.git \
+                log --first-parent -m --no-renames --since="@$cutoff" --format="@%ct" --name-only
+            )
+            rm -rf /tmp/op-packages.git
+
+            declare -A pkg_ts
+            while read -r pkg ts; do
+              if [ -n "$pkg" ]; then
+                pkg_ts["$pkg"]="$ts"
+              fi
+            done < <(
+              printf '%s\n' "$pkg_log" | awk -v cutoff="$cutoff" '
+                /^@/ { ts = substr($0, 2) + 0; next }
+                NF && ts >= cutoff {
+                  split($0, a, "/")
+                  if (!(a[1] in seen)) {
+                    seen[a[1]] = 1
+                    print a[1], ts
+                  }
+                }
+              '
+            )
+
+            for ipk in $(ls kiddin9.b | grep -E "$fpkg" || true); do
+              gitdate="${pkg_ts[$ipk]}"
+              if [[ -n "$gitdate" && $ipk != luci-base && $ipk != rpcd-mod-luci && ! $ipk =~ ^luci-mod-(network|status|system)$ ]]; then
+                echo "$(( (now - gitdate) / 3600 ))" || true
+                echo "$ipk" >> ipk.txt
+              fi
+            done
+
+            if [ -f ipk.txt ]; then
+              for ipk in $(cat ipk.txt); do
+                comp
+              done
+            fi
           fi
-        fi
-        if [[ " ${{ github.event.action }} " != *" nocache "* ]] && command -v ccache >/dev/null 2>&1 && [ -d .ccache ]; then
-          echo "=== ccache statistics ==="
-          CCACHE_DIR="$PWD/.ccache" ccache -s || true
-          ccache_misses=$(CCACHE_DIR="$PWD/.ccache" ccache --print-stats 2>/dev/null | awk '$1 == "cache_miss" { print $2 }')
-          if [ "${ccache_misses:-1}" = "0" ]; then
-            echo "No new ccache misses recorded in this build; skipping redundant cache save."
-            echo "SKIP_CACHE_SAVE=true" >> $GITHUB_ENV
+
+          if [[ " ${{ github.event.action }} " != *" nocache "* ]] && command -v ccache >/dev/null 2>&1 && [ -d .ccache ]; then
+            echo "=== ccache statistics ==="
+            CCACHE_DIR="$PWD/.ccache" ccache -s || true
+            ccache_misses=$(CCACHE_DIR="$PWD/.ccache" ccache --print-stats 2>/dev/null | awk '$1 == "cache_miss" { print $2 }')
+            if [ "${ccache_misses:-1}" = "0" ]; then
+              echo "No new ccache misses recorded in this build; skipping redundant cache save."
+              echo "SKIP_CACHE_SAVE=true" >> "$GITHUB_ENV"
+            fi
           fi
-        fi
-        echo "status=success" >> $GITHUB_ENV
 
-    - name: Pack and save rust/host cache
-      if: steps.rust-cache.outputs.cache-hit != 'true'
-      run: |
-        if [ -f /mnt/openwrt/staging_dir/hostpkg/stamp/.rust_installed ]; then
-          cd /mnt/openwrt/staging_dir
-          tar -I "zstd -3" -cf "$GITHUB_WORKSPACE/rust-host.tar.zst" \
-            hostpkg/stamp/.rust* target-*/host
-        fi
-    
-    - name: Save rust/host cache
-      if: steps.rust-cache.outputs.cache-hit != 'true' && hashFiles('rust-host.tar.zst') != ''
-      uses: actions/cache/save@v4
-      with:
-        path: rust-host.tar.zst
-        key: rust-host-${{ matrix.target }}-${{ env.REPO_BRANCH }}-${{ hashFiles('openwrt/feeds/packages/lang/rust/Makefile') }}
+          echo "status=success" >> "$GITHUB_ENV"
 
-    - name: Check space usage
-      run: df -hT
+      - name: Pack and save rust/host cache
+        if: ${{ !contains(github.event.action, 'nocache') && steps.rust-cache.outputs.cache-hit != 'true' }}
+        run: |
+          if [ -f /mnt/openwrt/staging_dir/hostpkg/stamp/.rust_installed ]; then
+            cd /mnt/openwrt/staging_dir
+            tar -I "zstd -3" -cf "$GITHUB_WORKSPACE/rust-host.tar.zst" \
+              hostpkg/stamp/.rust* target-*/host
+          fi
 
-    - name: Organize files
-      id: organize
-      run: |
-        mv -f openwrt/.config openwrt/bin/packages/*/kiddin9/ || true
-        echo "${{ github.event.action }}" | grep -E -qv '(all|lang)' && PACKAGES="openwrt/bin/packages/*/kiddin9/*"
-        echo "PACKAGES=$PACKAGES" >> $GITHUB_ENV
-        echo "FIRMWARE=$PWD/packages" >> $GITHUB_ENV
-        Emoji=("🎉" "🤞" "✨" "🎁" "🎈" "🎄" "🎨" "💋" "🍓" "🍕" "🍉" "💐" "🌴" "🚀" "🛸" "🗽" "⛅" "🌈" "🔥" "⛄" "🐶" "🏅" "🦄" "🐤")
-        echo "EMOJI=${Emoji[$[$RANDOM % ${#Emoji[@]}]]}" >> $GITHUB_ENV
-        if [[ $(ls -l openwrt/error* | grep "^-" | wc -l) -le 0 ]]; then
-          echo "NAME=${Emoji[$[$RANDOM % ${#Emoji[@]}]]} ${{ env.date2 }} ${{matrix.target}} ${{ env.EMOJI }}" >> $GITHUB_ENV
-        else
-          echo "NAME=❌ ${{ env.date2 }} ${{matrix.target}} ❌" >> $GITHUB_ENV
-        fi
+      - name: Save rust/host cache
+        if: ${{ !contains(github.event.action, 'nocache') && steps.rust-cache.outputs.cache-hit != 'true' && hashFiles('rust-host.tar.zst') != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: rust-host.tar.zst
+          key: rust-host-${{ matrix.target }}-${{ env.REPO_BRANCH }}-${{ hashFiles('openwrt/feeds/packages/lang/rust/Makefile') }}
 
-    - name: deploy files to server
-      uses: kiddin9/ssh-deploy@main
-      if: env.SSH_PRIVATE_KEY && ! contains(github.event.action, 'noser')
-      with:
-        SSH_PRIVATE_KEY: ${{ env.SSH_PRIVATE_KEY }}
-        ARGS: "-avr --timeout=600"
-        SSH_CMD_ARGS: "-o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no"
-        SOURCE: "openwrt/bin/packages/*/kiddin9/"
-        REMOTE_HOST: ${{ secrets.SERVER_HOST }}
-        REMOTE_USER: ${{ secrets.SERVER_USERNAME }}
-        REMOTE_PORT: ${{ secrets.SERVER_PORT }}
-        TARGET: "/www/wwwroot/dl.openwrt.ai/releases/25.12/packages/${{matrix.target}}/kiddin9/"
-        SCRIPT_AFTER: |
-          bash opkg ${{matrix.target}} &
+      - name: Check space usage
+        run: df -hT
 
-    - name: Create release
-      id: create_release
-      if: env.REPO_TOKEN && env.UPLOAD_FIRMWARE_FOR_RELEASE == 'true'
-      continue-on-error: true
-      run: |
-        echo -e "墙内加速下载 🚀:\n" >> release.txt
-        echo -e "https://dl.openwrt.ai/latest/packages/${{matrix.target}}/ ☁\n" >> release.txt
+      - name: Organize files
+        id: organize
+        run: |
+          mv -f openwrt/.config openwrt/bin/packages/*/kiddin9/ || true
+          PACKAGES=""
+          if echo "${{ github.event.action }}" | grep -E -qv '(all|lang)'; then
+            PACKAGES="openwrt/bin/packages/*/kiddin9/*"
+          fi
+          echo "PACKAGES=${PACKAGES}" >> "$GITHUB_ENV"
+          echo "FIRMWARE=$PWD/packages" >> "$GITHUB_ENV"
 
-    - name: Upload packages for release
-      uses: softprops/action-gh-release@master
-      continue-on-error: true
-      if: env.REPO_TOKEN && env.UPLOAD_FIRMWARE_FOR_RELEASE == 'true'
-      env:
-        GITHUB_TOKEN: ${{ secrets.TOKEN_KIDDIN9 }}
-      with:
-        files: |
-          openwrt/error*.log
-          ${{ env.PACKAGES }}
-        name: ${{ env.NAME }}
-        tag_name: ${{ env.date }}_${{matrix.target}}
-        body_path: release.txt
+          Emoji=("🎉" "🤞" "✨" "🎁" "🎈" "🎄" "🎨" "💋" "🍓" "🍕" "🍉" "💐" "🌴" "🚀" "🛸" "🗽" "⛅" "🌈" "🔥" "⛄" "🐶" "🏅" "🦄" "🐤")
+          EMOJI_VAL="${Emoji[$((RANDOM % ${#Emoji[@]}))]}"
+          echo "EMOJI=${EMOJI_VAL}" >> "$GITHUB_ENV"
+          if [[ $(ls -l openwrt/error* 2>/dev/null | grep "^-" | wc -l) -le 0 ]]; then
+            echo "NAME=${Emoji[$((RANDOM % ${#Emoji[@]}))]} ${{ env.date2 }} ${{matrix.target}} ${EMOJI_VAL}" >> "$GITHUB_ENV"
+          else
+            echo "NAME=❌ ${{ env.date2 }} ${{matrix.target}} ❌" >> "$GITHUB_ENV"
+          fi
 
-    - name: Upload packages for artifact
-      uses: actions/upload-artifact@main
-      continue-on-error: true
-      if: env.UPLOAD_FIRMWARE_FOR_ARTIFACT == 'true'
-      with:
-        name: ${{ env.date3 }} ${{matrix.target}}
-        path: openwrt/bin/packages/*/kiddin9
+      - name: deploy files to server
+        uses: kiddin9/ssh-deploy@main
+        if: env.SSH_PRIVATE_KEY && ! contains(github.event.action, 'noser')
+        with:
+          SSH_PRIVATE_KEY: ${{ env.SSH_PRIVATE_KEY }}
+          ARGS: "-avr --timeout=600"
+          SSH_CMD_ARGS: "-o ServerAliveInterval=30 -o ServerAliveCountMax=10 -o StrictHostKeyChecking=no"
+          SOURCE: "openwrt/bin/packages/*/kiddin9/"
+          REMOTE_HOST: ${{ secrets.SERVER_HOST }}
+          REMOTE_USER: ${{ secrets.SERVER_USERNAME }}
+          REMOTE_PORT: ${{ secrets.SERVER_PORT }}
+          TARGET: "/www/wwwroot/dl.openwrt.ai/releases/25.12/packages/${{matrix.target}}/kiddin9/"
+          SCRIPT_AFTER: |
+            bash opkg ${{matrix.target}} &
+
+      - name: Create release
+        id: create_release
+        if: env.REPO_TOKEN && env.UPLOAD_FIRMWARE_FOR_RELEASE == 'true'
+        continue-on-error: true
+        run: |
+          echo -e "墙内加速下载 🚀:\n" >> release.txt
+          echo -e "https://dl.openwrt.ai/latest/packages/${{matrix.target}}/ ☁\n" >> release.txt
+
+      - name: Upload packages for release
+        uses: softprops/action-gh-release@master
+        continue-on-error: true
+        if: env.REPO_TOKEN && env.UPLOAD_FIRMWARE_FOR_RELEASE == 'true'
+        env:
+          GITHUB_TOKEN: ${{ secrets.TOKEN_KIDDIN9 }}
+        with:
+          files: |
+            openwrt/error*.log
+            ${{ env.PACKAGES }}
+          name: ${{ env.NAME }}
+          tag_name: ${{ env.date }}_${{matrix.target}}
+          body_path: release.txt
+
+      - name: Upload packages for artifact
+        uses: actions/upload-artifact@main
+        continue-on-error: true
+        if: env.UPLOAD_FIRMWARE_FOR_ARTIFACT == 'true'
+        with:
+          name: ${{ env.date3 }} ${{matrix.target}}
+          path: openwrt/bin/packages/*/kiddin9
