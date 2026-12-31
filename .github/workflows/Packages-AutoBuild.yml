@@ -110,126 +110,79 @@ jobs:
           echo "date2=$(date +'%m/%d %Y')" >> "$GITHUB_ENV"
           echo "date3=$(date +'%m.%d')" >> "$GITHUB_ENV"
 
-      - name: Probe OpenWrt SDK metadata
+      - name: Prepare OpenWrt SDK cache key
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          ACTION_FLAGS: ${{ github.event.action }}
         run: |
           set -euo pipefail
 
           REPO_BRANCH="25.12-SNAPSHOT"
-          TARGET="${{ matrix.target }}"
-          echo "Target: $TARGET | Branch: $REPO_BRANCH"
+          # 后台检测冷却时间（默认 86400 秒 = 24 小时）
+          SDK_REFRESH_INTERVAL="86400"
+
+          FORCE_SDK_REFRESH="false"
+          if [[ " ${ACTION_FLAGS:-} " == *" cleancache "* ]]; then
+            FORCE_SDK_REFRESH="true"
+            echo "Detected 'cleancache' flag; forcing foreground SDK refresh."
+          fi
 
           case "$TARGET" in
-            mipsel_24kc)               TARGET_SUB="ramips/mt7621";    LIBC="musl" ;;
-            mips_24kc)                 TARGET_SUB="ath79/nand";       LIBC="musl" ;;
-            x86_64)                    TARGET_SUB="x86/64";           LIBC="musl" ;;
-            i386_pentium4)             TARGET_SUB="x86/generic";      LIBC="musl" ;;
-            aarch64_generic)           TARGET_SUB="rockchip/armv8";   LIBC="musl" ;;
-            arm_arm1176jzf-s_vfp)      TARGET_SUB="bcm27xx/bcm2708";  LIBC="musl_eabi" ;;
-            arm_cortex-a15_neon-vfpv4) TARGET_SUB="ipq806x/generic";  LIBC="musl_eabi" ;;
-            arm_cortex-a5_vfpv4)       TARGET_SUB="at91/sama5";       LIBC="musl_eabi" ;;
-            aarch64_cortex-a72)        TARGET_SUB="bcm27xx/bcm2711";  LIBC="musl" ;;
-            aarch64_cortex-a53)        TARGET_SUB="mediatek/filogic"; LIBC="musl" ;;
-            arm_cortex-a7_neon-vfpv4)  TARGET_SUB="ipq40xx/generic";  LIBC="musl_eabi" ;;
-            arm_cortex-a9)             TARGET_SUB="bcm53xx/generic";  LIBC="musl_eabi" ;;
-            arm_cortex-a9_vfpv3-d16)   TARGET_SUB="mvebu/cortexa9";   LIBC="musl_eabi" ;;
-            aarch64_cortex-a76)        TARGET_SUB="bcm27xx/bcm2712";  LIBC="musl" ;;
-            riscv64_generic)           TARGET_SUB="siflower/sf21";    LIBC="musl" ;;
+            mipsel_24kc)               TARGET_SUB="ramips/mt7621";     LIBC="musl" ;;
+            mips_24kc)                 TARGET_SUB="ath79/nand";        LIBC="musl" ;;
+            x86_64)                    TARGET_SUB="x86/64";            LIBC="musl" ;;
+            i386_pentium4)             TARGET_SUB="x86/generic";       LIBC="musl" ;;
+            aarch64_generic)           TARGET_SUB="rockchip/armv8";    LIBC="musl" ;;
+            arm_arm1176jzf-s_vfp)      TARGET_SUB="bcm27xx/bcm2708";   LIBC="musl_eabi" ;;
+            arm_cortex-a15_neon-vfpv4) TARGET_SUB="ipq806x/generic";   LIBC="musl_eabi" ;;
+            arm_cortex-a5_vfpv4)       TARGET_SUB="at91/sama5";        LIBC="musl_eabi" ;;
+            aarch64_cortex-a72)        TARGET_SUB="bcm27xx/bcm2711";   LIBC="musl" ;;
+            aarch64_cortex-a53)        TARGET_SUB="mediatek/filogic";  LIBC="musl" ;;
+            arm_cortex-a7_neon-vfpv4)  TARGET_SUB="ipq40xx/generic";   LIBC="musl_eabi" ;;
+            arm_cortex-a9)             TARGET_SUB="bcm53xx/generic";   LIBC="musl_eabi" ;;
+            arm_cortex-a9_vfpv3-d16)   TARGET_SUB="mvebu/cortexa9";    LIBC="musl_eabi" ;;
+            aarch64_cortex-a76)        TARGET_SUB="bcm27xx/bcm2712";   LIBC="musl" ;;
+            riscv64_generic)           TARGET_SUB="siflower/sf21";     LIBC="musl" ;;
             *)
-              echo "::error::Unsupported target: $TARGET"
+              echo "::error::Unsupported target: ${TARGET}"
               exit 1
               ;;
           esac
 
+          TARGET_SLUG="${TARGET_SUB//\//-}"
           REL_DIR="releases/${REPO_BRANCH}/targets/${TARGET_SUB}"
-          DEFAULT_SDK_FILE="openwrt-sdk-${REPO_BRANCH}-${TARGET_SUB//\//-}_gcc-14.3.0_${LIBC}.Linux-x86_64.tar.zst"
+          DEFAULT_SDK_FILE="openwrt-sdk-${REPO_BRANCH}-${TARGET_SLUG}_gcc-14.3.0_${LIBC}.Linux-x86_64.tar.zst"
 
-          MIRRORS=(
-            "https://downloads.openwrt.org"
-            "https://mirror-03.infra.openwrt.org"
-            "https://mirror.sjtu.edu.cn/openwrt"
-            "https://mirrors.ustc.edu.cn/openwrt"
-            "https://mirror.neolabs.kz/openwrt"
-          )
-
-          resolve_sdk_from_sums() {
-            local base_url="$1"
-            local tmp_sums http_code="" line="" rc=0
-            tmp_sums="$(mktemp)"
-
-            # 优先通过 Range 拉取末尾 512KB，跳过前面数 MB 的 kmods 列表
-            http_code="$(curl -sSL --range -524288 --connect-timeout 6 --max-time 20 \
-              -o "$tmp_sums" -w "%{http_code}" "${base_url}/sha256sums" 2>/dev/null)" || rc=$?
-
-            if [[ "$http_code" == "404" || "$http_code" == "000" ]]; then
-              rm -f "$tmp_sums"
-              return 1
-            fi
-
-            if [[ "$rc" -eq 0 && ( "$http_code" == "206" || "$http_code" == "200" ) ]]; then
-              line="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); m = $1 " " $2 } END { if (m) print m }' "$tmp_sums")"
-            fi
-
-            # 若镜像不支持 Range 或末尾未命中，回退到带压缩的全量拉取
-            if [[ -z "$line" ]] && ! [[ "$rc" -eq 0 && "$http_code" == "200" ]]; then
-              rc=0
-              http_code="$(curl -sSL --compressed --connect-timeout 8 --max-time 90 \
-                -o "$tmp_sums" -w "%{http_code}" "${base_url}/sha256sums" 2>/dev/null)" || rc=$?
-              if [[ "$rc" -eq 0 && "$http_code" == "200" ]]; then
-                line="$(awk '$1 ~ /^[0-9a-fA-F]{64}$/ && $2 ~ /^\*?openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/ { sub(/^\*/, "", $2); m = $1 " " $2 } END { if (m) print m }' "$tmp_sums")"
-              fi
-            fi
-
-            rm -f "$tmp_sums"
-            if [[ -n "$line" ]]; then
-              printf '%s\n' "$line"
-              return 0
-            fi
-            return 1
-          }
-
-          EXPECTED_SHA=""
-          SDK_FILE="$DEFAULT_SDK_FILE"
-          PREFERRED_MIRROR=""
-
-          for mirror in "${MIRRORS[@]}"; do
-            SDK_LINE="$(resolve_sdk_from_sums "${mirror}/${REL_DIR}" || true)"
-            if [[ -n "$SDK_LINE" ]]; then
-              EXPECTED_SHA="${SDK_LINE%% *}"
-              SDK_FILE="${SDK_LINE#* }"
-              PREFERRED_MIRROR="$mirror"
-              echo "Resolved upstream SDK from ${mirror}: ${SDK_FILE} (${EXPECTED_SHA})"
-              break
-            fi
-            echo "::warning::sha256sums unavailable on ${mirror}, trying next..."
-          done
-
-          SDK_ABI="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$SDK_FILE" || echo "$LIBC")"
-          SDK_CACHE_KEY=""
-          if [[ -n "$EXPECTED_SHA" ]]; then
-            SDK_CACHE_KEY="openwrt-sdk-${REPO_BRANCH}-${TARGET}-${EXPECTED_SHA}"
-          fi
+          SDK_CACHE_PREFIX="openwrt-sdk-${REPO_BRANCH}-${TARGET}-"
+          SDK_RESTORE_KEY="${SDK_CACHE_PREFIX}latest"
+          SDK_BG_DIR="${RUNNER_TEMP}/sdk-bg-refresh"
 
           {
             echo "REPO_BRANCH=${REPO_BRANCH}"
+            echo "LIBC=${LIBC}"
             echo "SDK_LIBC=${LIBC}"
+            echo "TARGET_SLUG=${TARGET_SLUG}"
             echo "REL_DIR=${REL_DIR}"
             echo "DEFAULT_SDK_FILE=${DEFAULT_SDK_FILE}"
-            echo "SDK_FILE=${SDK_FILE}"
-            echo "EXPECTED_SHA=${EXPECTED_SHA}"
-            echo "SDK_CACHE_KEY=${SDK_CACHE_KEY}"
-            echo "PREFERRED_MIRROR=${PREFERRED_MIRROR}"
-            echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${SDK_ABI}"
+            echo "SDK_FILE=${DEFAULT_SDK_FILE}"
+            echo "SDK_CACHE_PREFIX=${SDK_CACHE_PREFIX}"
+            echo "SDK_RESTORE_KEY=${SDK_RESTORE_KEY}"
+            echo "SDK_REFRESH_INTERVAL=${SDK_REFRESH_INTERVAL}"
+            echo "SDK_BG_DIR=${SDK_BG_DIR}"
+            echo "FORCE_SDK_REFRESH=${FORCE_SDK_REFRESH}"
+            echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-gcc-14.3.0_${LIBC}"
           } >> "$GITHUB_ENV"
 
       - name: Restore OpenWrt SDK cache
         id: sdk-cache
-        if: env.SDK_CACHE_KEY != ''
+        if: env.SDK_CACHE_PREFIX != ''
         uses: actions/cache/restore@v4
         with:
           path: sdk.tar.zst
-          key: ${{ env.SDK_CACHE_KEY }}
+          key: ${{ env.SDK_RESTORE_KEY }}
           restore-keys: |
-            openwrt-sdk-${{ env.REPO_BRANCH }}-${{ matrix.target }}-
+            ${{ env.SDK_CACHE_PREFIX }}
 
       - name: Clone source code
         shell: bash
@@ -239,39 +192,88 @@ jobs:
           CACHE_MATCHED_KEY: ${{ steps.sdk-cache.outputs.cache-matched-key }}
         run: |
           set -euo pipefail
+          rm -rf "$SDK_BG_DIR"
 
-          verify_sdk() {
+          VERIFIED_TOPDIR=""
+
+          verify_sdk_fast() {
             local file="$1"
-            local expected_sha="${2:-}"
             [[ -f "$file" ]] || return 1
             local size
             size="$(stat -c%s "$file" 2>/dev/null || echo 0)"
-            if (( size < 10485760 )); then
-              echo "::warning::SDK file ${file} is too small (${size} bytes)."
-              return 1
-            fi
-            if [[ -n "$expected_sha" ]]; then
-              local actual_sha
-              actual_sha="$(sha256sum "$file" | awk '{print $1}')"
-              if [[ "${actual_sha,,}" != "${expected_sha,,}" ]]; then
-                echo "::warning::SHA256 mismatch for ${file}: expected ${expected_sha:0:12}, got ${actual_sha:0:12}"
-                return 1
-              fi
-            else
-              if ! zstd -dc "$file" 2>/dev/null | tar -tf - >/dev/null 2>&1; then
-                echo "::warning::Archive stream integrity check failed for ${file}"
-                return 1
-              fi
-            fi
+            (( size >= 10485760 )) || return 1
+            zstd -t "$file" >/dev/null 2>&1 || return 1
+
+            local topdir
+            topdir="$(
+              set +e +o pipefail
+              zstd -dc "$file" 2>/dev/null | tar -tf - 2>/dev/null | awk '
+                {
+                  sub(/^\.\//, "")
+                  sub(/\/.*/, "")
+                  if ($0 ~ /^openwrt-sdk-/) { print $0; exit }
+                }
+              '
+              exit 0
+            )"
+            [[ -n "$topdir" && "$topdir" == *"-${TARGET_SLUG}_"* ]] || return 1
+            VERIFIED_TOPDIR="$topdir"
             return 0
           }
 
-          download_sdk_file() {
+          export_sdk_metadata() {
+            local topdir="$1"
+            if [[ -n "$topdir" ]]; then
+              local sdk_abi
+              sdk_abi="$(grep -oE 'gcc-[0-9.]+_musl(_eabi)?' <<< "$topdir" || echo "gcc-14.3.0_${LIBC:-musl}")"
+              {
+                echo "SDK_FILE=${topdir}.tar.zst"
+                echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${sdk_abi}"
+              } >> "$GITHUB_ENV"
+            fi
+          }
+
+          write_worker() {
+            mkdir -p "$SDK_BG_DIR"
+            cat << 'BG_EOF' > "${SDK_BG_DIR}/worker.sh"
+          #!/usr/bin/env bash
+          set -uo pipefail
+          source "$1"
+          trap 'touch "${SDK_BG_DIR}/done"' EXIT
+          echo "$$" > "${SDK_BG_DIR}/pid"
+
+          VERIFIED_TOPDIR=""
+
+          check_archive_full() {
+            local file="$1"
+            [[ -f "$file" ]] || return 1
+            local size topdir=""
+            size="$(stat -c%s "$file" 2>/dev/null || echo 0)"
+            (( size >= 10485760 )) || return 1
+
+            # 无 sha256sums 模式：单遍完整解压并遍历 tar 归档至末尾，杜绝断流残包入库
+            if ! topdir="$(
+              set -o pipefail
+              zstd -dc "$file" 2>/dev/null | tar -tf - 2>/dev/null | awk '
+                !found {
+                  line = $0
+                  sub(/^\.\//, "", line)
+                  sub(/\/.*/, "", line)
+                  if (line ~ /^openwrt-sdk-/) { top = line; found = 1 }
+                }
+                END { if (found) print top }
+              '
+            )"; then
+              return 1
+            fi
+            [[ -n "$topdir" && "$topdir" == *"-${TARGET_SLUG}_"* ]] || return 1
+            VERIFIED_TOPDIR="$topdir"
+            return 0
+          }
+
+          download_file() {
             local url="$1"
             local out="$2"
-            local out_dir out_name
-            out_dir="$(dirname "$out")"
-            out_name="$(basename "$out")"
             rm -f "$out" "${out}.aria2"
 
             if command -v aria2c >/dev/null 2>&1; then
@@ -285,206 +287,263 @@ jobs:
                 --min-split-size=10M \
                 --connect-timeout=10 \
                 --timeout=20 \
-                --lowest-speed-limit=30K \
+                --lowest-speed-limit=50K \
                 --max-tries=2 \
                 --retry-wait=2 \
                 --console-log-level=warn \
-                --summary-interval=15 \
-                -d "$out_dir" \
-                -o "$out_name" \
+                --summary-interval=30 \
+                -d "$(dirname "$out")" \
+                -o "$(basename "$out")" \
                 "$url" || aria_rc=$?
 
               if [[ "$aria_rc" -eq 0 && -s "$out" ]]; then
                 return 0
               fi
               rm -f "$out" "${out}.aria2"
-
-              # 超时(2)、404(3/4)、低速断流(5)、网络/DNS/HTTP错误(6/19/22/29)直接切源，不再用 curl 硬耗
               case "$aria_rc" in
-                2|3|4|5|6|19|22|29)
-                  echo "::warning::aria2c aborted (rc=${aria_rc}) on ${url}, switching mirror immediately."
-                  return "$aria_rc"
-                  ;;
+                2|3|4|5|6|19|22|29) return "$aria_rc" ;;
               esac
-              echo "::warning::aria2c exited with rc=${aria_rc}, falling back to single-stream curl..."
             fi
 
-            curl -fL \
-              --connect-timeout 10 \
-              --speed-limit 30720 \
-              --speed-time 20 \
-              --max-time 300 \
-              --retry 1 \
-              --retry-delay 2 \
-              -o "$out" \
-              "$url"
+            curl -fL --connect-timeout 10 --speed-limit 51200 --speed-time 20 --max-time 300 \
+              --retry 1 --retry-delay 2 -o "$out" "$url"
           }
 
-          parse_mirror_sdk() {
-            local sums="$1"
-            printf '%s\n' "$sums" | awk -v libc="${LIBC:-}" '
-              {
-                sha = $1
-                file = $2
-                sub(/^\*/, "", file)
-                if (sha ~ /^[0-9a-fA-F]{64}$/ && file ~ /^openwrt-sdk-.*\.Linux-x86_64\.tar\.zst$/) {
-                  if (libc == "" || file ~ ("_" libc "(_[^.]*)?\\.Linux-x86_64\\.tar\\.zst$")) {
-                    print tolower(sha) " " file
-                    exit
-                  }
-                }
-              }
-            '
-          }
-
-          # 1. 优先校验精确命中缓存；若为前缀命中的上一版缓存则校验后暂存兜底
-          FALLBACK_SHA=""
-          if [[ "${CACHE_HIT:-}" == "true" ]]; then
-            if verify_sdk sdk.tar.zst "${EXPECTED_SHA:-}"; then
-              echo "SDK restored from exact cache hit, zero external download."
-              echo "NEED_SAVE_SDK_CACHE=false" >> "$GITHUB_ENV"
-              exit 0
-            fi
-            echo "::warning::Exact cache hit failed verification, removing cached SDK."
-            rm -f sdk.tar.zst
-          elif [[ -n "${CACHE_MATCHED_KEY:-}" && -s sdk.tar.zst ]]; then
-            CACHED_SHA="${CACHE_MATCHED_KEY##*-}"
-            if [[ "$CACHED_SHA" =~ ^[0-9a-fA-F]{64}$ ]] && verify_sdk sdk.tar.zst "$CACHED_SHA"; then
-              if [[ -n "${EXPECTED_SHA:-}" && "${CACHED_SHA,,}" == "${EXPECTED_SHA,,}" ]]; then
-                echo "SDK restored from matched cache (${CACHED_SHA:0:12}), zero external download."
-                echo "NEED_SAVE_SDK_CACHE=false" >> "$GITHUB_ENV"
-                exit 0
-              fi
-              echo "Verified fallback SDK from cache (${CACHED_SHA:0:12}), will use if synced mirrors fail."
-              mv -f sdk.tar.zst sdk.fallback.tar.zst
-              FALLBACK_SHA="${CACHED_SHA,,}"
-            else
-              echo "::warning::Fallback cache failed verification, removing cached SDK."
-              rm -f sdk.tar.zst
-            fi
-          fi
-
-          if [[ -z "${REL_DIR:-}" ]]; then
-            echo "::error::REL_DIR is empty; Probe OpenWrt SDK metadata did not set target path."
-            exit 1
-          fi
-
-          # 2. 组装去重后的镜像列表（补充 Cloudflare CDN 与德国 RWTH 高速源供海外 Runner 优先回退）
           MIRRORS=(
-            "https://downloads.openwrt.org"
-            "https://mirror-03.infra.openwrt.org"
             "https://mirrors.cicku.me/openwrt"
             "https://ftp.halifax.rwth-aachen.de/openwrt"
+            "https://mirror-03.infra.openwrt.org"
+            "https://downloads.openwrt.org"
             "https://mirror.neolabs.kz/openwrt"
             "https://mirror.sjtu.edu.cn/openwrt"
             "https://mirrors.ustc.edu.cn/openwrt"
           )
 
-          ORDERED_MIRRORS=()
-          SEEN_MIRRORS=" "
-          for m in "${PREFERRED_MIRROR:-}" "${MIRRORS[@]}"; do
-            m="${m%/}"
-            [[ -n "$m" ]] || continue
-            if [[ "$SEEN_MIRRORS" != *" ${m} "* ]]; then
-              ORDERED_MIRRORS+=("$m")
-              SEEN_MIRRORS+="${m} "
-            fi
+          # 1. 并发发送 HTTP HEAD（不请求 sha256sums），采集各镜像 Last-Modified 与文件大小
+          for i in "${!MIRRORS[@]}"; do
+            (
+              mirror="${MIRRORS[$i]%/}"
+              url="${mirror}/${REL_DIR#/}/${DEFAULT_SDK_FILE}"
+              code="$(
+                curl -sSLI --connect-timeout 4 --max-time 8 \
+                  -o "${SDK_BG_DIR}/hdr_${i}" \
+                  -w "%{http_code}" \
+                  "$url" 2>/dev/null || echo "000"
+              )"
+              printf '%s\n' "$code" > "${SDK_BG_DIR}/code_${i}"
+            ) &
           done
+          wait
 
-          # 3. 双轮轮询：Round 1 只拉已同步 EXPECTED_SHA 的源；若失败且有旧版缓存则直接复用兜底
-          DOWNLOADED=false
-          VERIFIED_SHA=""
-          FINAL_SDK_FILE=""
-          FAILED_MIRRORS=" "
+          declare -a M_OK=()
+          declare -a M_LM=()
+          declare -a M_SIZE=()
+          MAX_REMOTE_LM=0
+          MAX_LM_SIZE=0
 
-          for round in 1 2; do
-            echo "=== OpenWrt SDK download Round ${round} ==="
-            for mirror in "${ORDERED_MIRRORS[@]}"; do
-              if [[ "$round" -eq 2 && "$FAILED_MIRRORS" == *" ${mirror} "* ]]; then
-                echo "Skipping mirror already failed in Round 1: ${mirror}"
-                continue
-              fi
-
-              base_url="${mirror}/${REL_DIR#/}"
-              sums_content="$(curl -fsSL --connect-timeout 10 --max-time 20 "${base_url}/sha256sums" 2>/dev/null || true)"
-
-              mirror_sha=""
-              mirror_file=""
-              if [[ -n "$sums_content" ]]; then
-                read -r mirror_sha mirror_file <<< "$(parse_mirror_sdk "$sums_content")" || true
-              fi
-
-              if [[ -z "$mirror_file" ]]; then
-                if [[ "$round" -eq 2 && -n "${SDK_FILE:-${DEFAULT_SDK_FILE:-}}" ]]; then
-                  mirror_file="${SDK_FILE:-${DEFAULT_SDK_FILE}}"
-                  mirror_sha=""
-                  echo "::warning::sha256sums unavailable on ${mirror}, trying fallback filename ${mirror_file}"
-                else
-                  echo "Mirror ${mirror} sha256sums unavailable, marking failed and skipping."
-                  FAILED_MIRRORS+="${mirror} "
-                  continue
+          for i in "${!MIRRORS[@]}"; do
+            M_OK[$i]=0
+            M_LM[$i]=0
+            M_SIZE[$i]=0
+            code="$(cat "${SDK_BG_DIR}/code_${i}" 2>/dev/null || echo "000")"
+            if [[ "$code" == "200" && -s "${SDK_BG_DIR}/hdr_${i}" ]]; then
+              parsed="$(
+                awk '
+                  {
+                    sub(/\r$/, "")
+                    if ($0 ~ /^HTTP\//) { lm = ""; cl = "0"; next }
+                    pos = index($0, ":")
+                    if (pos > 0) {
+                      k = tolower(substr($0, 1, pos - 1))
+                      v = substr($0, pos + 1)
+                      sub(/^[ \t]+/, "", v)
+                      sub(/[ \t]+$/, "", v)
+                      if (k == "last-modified") lm = v
+                      else if (k == "content-length" && v ~ /^[0-9]+$/) cl = v
+                    }
+                  }
+                  END { printf "%s\t%s\n", cl, lm }
+                ' "${SDK_BG_DIR}/hdr_${i}"
+              )"
+              cl_bytes="${parsed%%$'\t'*}"
+              lm_str="${parsed#*$'\t'}"
+              if (( cl_bytes == 0 || cl_bytes >= 10485760 )); then
+                M_OK[$i]=1
+                M_SIZE[$i]="$cl_bytes"
+                if [[ -n "$lm_str" ]]; then
+                  lm_ts="$(LC_ALL=C date -u -d "$lm_str" +%s 2>/dev/null || echo 0)"
+                  M_LM[$i]="$lm_ts"
+                  if (( lm_ts > MAX_REMOTE_LM )); then
+                    MAX_REMOTE_LM="$lm_ts"
+                    MAX_LM_SIZE="$cl_bytes"
+                  fi
                 fi
               fi
-
-              if [[ "$round" -eq 1 && -n "${EXPECTED_SHA:-}" && -n "$mirror_sha" && "${mirror_sha,,}" != "${EXPECTED_SHA,,}" ]]; then
-                echo "Mirror ${mirror} not yet synced to ${EXPECTED_SHA:0:12} (has ${mirror_sha:0:12}), deferring to Round 2."
-                continue
-              fi
-
-              echo "Downloading ${mirror_file} from ${mirror} (round ${round})..."
-              if download_sdk_file "${base_url}/${mirror_file}" sdk.tar.zst && verify_sdk sdk.tar.zst "$mirror_sha"; then
-                VERIFIED_SHA="${mirror_sha:-$(sha256sum sdk.tar.zst | awk '{print tolower($1)}')}"
-                FINAL_SDK_FILE="$mirror_file"
-                DOWNLOADED=true
-                rm -f sdk.fallback.tar.zst
-                echo "Successfully downloaded and verified SDK from ${mirror} (${VERIFIED_SHA:0:12})."
-                break 2
-              fi
-
-              echo "::warning::Download or verification failed on ${mirror}."
-              FAILED_MIRRORS+="${mirror} "
-              rm -f sdk.tar.zst
-            done
-
-            if [[ "$round" -eq 1 && "$DOWNLOADED" != "true" && -n "$FALLBACK_SHA" && -s sdk.fallback.tar.zst ]]; then
-              echo "Synced mirrors failed in Round 1; reusing verified fallback SDK from cache (${FALLBACK_SHA:0:12})."
-              mv -f sdk.fallback.tar.zst sdk.tar.zst
-              {
-                echo "SDK_CACHE_KEY=openwrt-sdk-${REPO_BRANCH}-${TARGET}-${FALLBACK_SHA}"
-                echo "NEED_SAVE_SDK_CACHE=false"
-              } >> "$GITHUB_ENV"
-              exit 0
             fi
           done
 
-          rm -f sdk.fallback.tar.zst
-          if [[ "$DOWNLOADED" != "true" || ! -s sdk.tar.zst ]]; then
-            echo "::error::Failed to download OpenWrt SDK from all available mirrors."
-            exit 1
+          if [[ "$MODE" == "background" ]]; then
+            if (( MAX_REMOTE_LM <= 0 )); then
+              echo "[HEAD] No valid Last-Modified returned across mirrors; keeping current cache."
+              exit 0
+            fi
+            if (( CACHED_LM > 0 && MAX_REMOTE_LM <= CACHED_LM )); then
+              echo "[HEAD] Up-to-date: upstream newest Last-Modified (${MAX_REMOTE_LM}) <= cached (${CACHED_LM}). No download needed."
+              exit 0
+            fi
+            if (( CACHED_LM == 0 && CACHED_SIZE > 0 && MAX_LM_SIZE == CACHED_SIZE )); then
+              echo "[HEAD] Legacy cache size (${CACHED_SIZE} bytes) already matches newest upstream SDK. No download needed."
+              exit 0
+            fi
+            echo "[HEAD] New SDK detected (upstream lm=${MAX_REMOTE_LM}, cached lm=${CACHED_LM}). Downloading in background..."
           fi
 
-          {
-            echo "SDK_CACHE_KEY=openwrt-sdk-${REPO_BRANCH}-${TARGET}-${VERIFIED_SHA}"
-            if [[ -n "$FALLBACK_SHA" && "${VERIFIED_SHA,,}" == "${FALLBACK_SHA,,}" ]]; then
-              echo "NEED_SAVE_SDK_CACHE=false"
+          # 2. 后台模式仅从已同步最新 Last-Modified 的高速镜像下载，防止滞后镜像反向覆盖
+          CANDIDATE_INDICES=()
+          if (( MAX_REMOTE_LM > 0 )); then
+            for i in "${!MIRRORS[@]}"; do
+              if (( M_OK[$i] == 1 && M_LM[$i] == MAX_REMOTE_LM )); then
+                CANDIDATE_INDICES+=("$i")
+              fi
+            done
+          fi
+          if [[ "$MODE" != "background" ]]; then
+            for i in "${!MIRRORS[@]}"; do
+              if (( MAX_REMOTE_LM <= 0 || M_LM[$i] != MAX_REMOTE_LM )); then
+                CANDIDATE_INDICES+=("$i")
+              fi
+            done
+          fi
+
+          PART_FILE="${SDK_BG_DIR}/sdk.part.tar.zst"
+          READY_FILE="${SDK_BG_DIR}/sdk.ready.tar.zst"
+
+          for i in "${CANDIDATE_INDICES[@]}"; do
+            mirror="${MIRRORS[$i]%/}"
+            url="${mirror}/${REL_DIR#/}/${DEFAULT_SDK_FILE}"
+            echo "[Download] Fetching ${DEFAULT_SDK_FILE} from ${mirror} (lm=${M_LM[$i]})..."
+
+            if download_file "$url" "$PART_FILE" && check_archive_full "$PART_FILE"; then
+              new_sha="$(sha256sum "$PART_FILE" | awk '{print tolower($1)}')"
+              dl_lm="${M_LM[$i]}"
+              (( dl_lm <= 0 )) && dl_lm="$MAX_REMOTE_LM"
+
+              if [[ "$MODE" == "background" && -n "$CACHED_SHA" && "$new_sha" == "${CACHED_SHA,,}" && "$dl_lm" == "$CACHED_LM" ]]; then
+                echo "[Skip] Downloaded SDK identical to cached archive (${new_sha:0:12})."
+                rm -f "$PART_FILE"
+                exit 0
+              fi
+
+              mv -f "$PART_FILE" "$READY_FILE"
+              printf '%s\n' "$new_sha" > "${SDK_BG_DIR}/ready_sha"
+              printf '%s\n' "$dl_lm" > "${SDK_BG_DIR}/ready_lm"
+              printf '%s\n' "$VERIFIED_TOPDIR" > "${SDK_BG_DIR}/ready_topdir"
+              echo "[Success] Verified SDK from ${mirror} (sha256: ${new_sha:0:12}, lm: ${dl_lm})."
+              exit 0
+            fi
+
+            echo "[Retry] Download or stream verification failed on ${mirror}."
+            rm -f "$PART_FILE"
+          done
+
+          echo "[Info] No SDK downloaded from candidate mirrors."
+          exit 1
+          BG_EOF
+            chmod +x "${SDK_BG_DIR}/worker.sh"
+          }
+
+          write_worker_config() {
+            {
+              printf 'MODE=%q\n' "$1"
+              printf 'REL_DIR=%q\n' "$REL_DIR"
+              printf 'TARGET_SLUG=%q\n' "$TARGET_SLUG"
+              printf 'DEFAULT_SDK_FILE=%q\n' "$DEFAULT_SDK_FILE"
+              printf 'CACHED_SHA=%q\n' "$2"
+              printf 'CACHED_LM=%q\n' "$3"
+              printf 'CACHED_SIZE=%q\n' "$4"
+              printf 'SDK_BG_DIR=%q\n' "$SDK_BG_DIR"
+            } > "${SDK_BG_DIR}/config.env"
+          }
+
+          # 分支 A：始终命中已有缓存 -> 24h 内彻底零联网；满 24h（或旧格式 Key）才拉起后台 HTTP HEAD 检测
+          if [[ "${FORCE_SDK_REFRESH:-false}" != "true" && ( "${CACHE_HIT:-}" == "true" || -n "${CACHE_MATCHED_KEY:-}" ) && -s sdk.tar.zst ]]; then
+            if verify_sdk_fast sdk.tar.zst; then
+              export_sdk_metadata "$VERIFIED_TOPDIR"
+
+              NOW_TS="$(date -u +%s)"
+              COOLDOWN="${SDK_REFRESH_INTERVAL:-86400}"
+              CACHED_TS=0
+              CACHED_LM=0
+              re_full='-ts([0-9]+)-lm([0-9]+)-([0-9a-fA-F]{12})$'
+              re_ts='-ts([0-9]+)'
+
+              if [[ "${CACHE_MATCHED_KEY:-}" =~ $re_full ]]; then
+                CACHED_TS="${BASH_REMATCH[1]}"
+                CACHED_LM="${BASH_REMATCH[2]}"
+              elif [[ "${CACHE_MATCHED_KEY:-}" =~ $re_ts ]]; then
+                CACHED_TS="${BASH_REMATCH[1]}"
+              fi
+
+              if (( CACHED_TS > 0 && (NOW_TS - CACHED_TS) < COOLDOWN )); then
+                age_h="$(awk -v a=$(( NOW_TS - CACHED_TS )) 'BEGIN { printf "%.1f", a / 3600 }')"
+                rem_h="$(awk -v r=$(( COOLDOWN - (NOW_TS - CACHED_TS) )) 'BEGIN { printf "%.1f", r / 3600 }')"
+                echo "SDK cache hit (${CACHE_MATCHED_KEY}); age ${age_h}h is within 24h cooldown (next check in ${rem_h}h). Zero network requests."
+                exit 0
+              fi
+
+              CACHED_SIZE="$(stat -c%s sdk.tar.zst 2>/dev/null || echo 0)"
+              CACHED_SHA="$(sha256sum sdk.tar.zst | awk '{print tolower($1)}')"
+              write_worker
+              write_worker_config "background" "$CACHED_SHA" "$CACHED_LM" "$CACHED_SIZE"
+
+              env -u RUNNER_TRACKING_ID \
+                nohup nice -n 15 bash "${SDK_BG_DIR}/worker.sh" "${SDK_BG_DIR}/config.env" \
+                </dev/null >"${SDK_BG_DIR}/refresh.log" 2>&1 &
+              bg_pid=$!
+              disown "$bg_pid" 2>/dev/null || true
+
+              echo "SDK cache hit (${CACHE_MATCHED_KEY:-local}); 24h cooldown elapsed, started background HEAD checker (PID: ${bg_pid})."
+              exit 0
+            fi
+            echo "::warning::Cached SDK failed local frame check, falling back to foreground download..."
+            rm -f sdk.tar.zst
+          fi
+
+          # 分支 B：冷启动无任何缓存，或手动传了 cleancache -> 前台直连下载（暂存旧缓存防外网全灭）
+          HAS_FALLBACK=false
+          FALLBACK_TOPDIR=""
+          if [[ -s sdk.tar.zst ]]; then
+            if verify_sdk_fast sdk.tar.zst; then
+              HAS_FALLBACK=true
+              FALLBACK_TOPDIR="$VERIFIED_TOPDIR"
+              mv -f sdk.tar.zst sdk.fallback.tar.zst
             else
-              echo "NEED_SAVE_SDK_CACHE=true"
+              rm -f sdk.tar.zst
             fi
-            if [[ -z "${CACHE_MIXKEY:-}" ]]; then
-              sdk_abi="$(echo "${FINAL_SDK_FILE:-}" | sed -nE 's/^openwrt-sdk-.*_(gcc-[0-9.]+_[^.]+)\.Linux-.*/\1/p')"
-              echo "CACHE_MIXKEY=${TARGET}-${REPO_BRANCH}-${sdk_abi:-${LIBC:-musl}}"
-            fi
-          } >> "$GITHUB_ENV"
+          fi
 
-          echo "SDK ready: ${FINAL_SDK_FILE:-sdk.tar.zst} (sha256: ${VERIFIED_SHA:0:12})"
+          write_worker
+          write_worker_config "cold" "" "0" "0"
 
-      - name: Save OpenWrt SDK cache
-        if: env.NEED_SAVE_SDK_CACHE == 'true' && env.SDK_CACHE_KEY != ''
-        continue-on-error: true
-        uses: actions/cache/save@v4
-        with:
-          path: sdk.tar.zst
-          key: ${{ env.SDK_CACHE_KEY }}
+          if bash "${SDK_BG_DIR}/worker.sh" "${SDK_BG_DIR}/config.env"; then
+            ln -f "${SDK_BG_DIR}/sdk.ready.tar.zst" sdk.tar.zst 2>/dev/null || cp -f "${SDK_BG_DIR}/sdk.ready.tar.zst" sdk.tar.zst
+            rm -f sdk.fallback.tar.zst
+            READY_TOPDIR="$(cat "${SDK_BG_DIR}/ready_topdir" 2>/dev/null || true)"
+            export_sdk_metadata "$READY_TOPDIR"
+            echo "Foreground SDK ready; staged for post-build cache save."
+            exit 0
+          fi
+
+          if [[ "$HAS_FALLBACK" == "true" && -s sdk.fallback.tar.zst ]]; then
+            echo "::warning::All external mirrors failed during forced refresh; reverting to previous cached SDK."
+            mv -f sdk.fallback.tar.zst sdk.tar.zst
+            rm -rf "$SDK_BG_DIR"
+            export_sdk_metadata "$FALLBACK_TOPDIR"
+            exit 0
+          fi
+
+          echo "::error::Direct download of ${DEFAULT_SDK_FILE} failed across all mirrors."
+          exit 1
 
       - name: Free up disk space
         env:
@@ -728,6 +787,160 @@ jobs:
         with:
           path: rust-host.tar.zst
           key: rust-host-${{ matrix.target }}-${{ env.REPO_BRANCH }}-${{ hashFiles('openwrt/feeds/packages/lang/rust/Makefile') }}
+
+      - name: Finalize background SDK refresh
+        if: ${{ !cancelled() }}
+        shell: bash
+        continue-on-error: true
+        run: |
+          set -uo pipefail
+          echo "NEED_SAVE_SDK_CACHE=false" >> "$GITHUB_ENV"
+
+          if [[ -z "${SDK_BG_DIR:-}" || ! -d "${SDK_BG_DIR}" ]]; then
+            exit 0
+          fi
+
+          bg_pid=""
+          [[ -f "${SDK_BG_DIR}/pid" ]] && bg_pid="$(cat "${SDK_BG_DIR}/pid" 2>/dev/null || true)"
+
+          # 若编译结束时后台下载刚好接近收尾，最多宽限 45 秒；超时直接终止后台进程，绝不卡住发布
+          if [[ ! -f "${SDK_BG_DIR}/done" && -n "$bg_pid" ]] && kill -0 "$bg_pid" 2>/dev/null; then
+            echo "Background SDK task (PID ${bg_pid}) still running, waiting up to 45s..."
+            for _ in {1..45}; do
+              if [[ -f "${SDK_BG_DIR}/done" ]] || ! kill -0 "$bg_pid" 2>/dev/null; then
+                break
+              fi
+              sleep 1
+            done
+            if kill -0 "$bg_pid" 2>/dev/null; then
+              echo "::warning::Background SDK download timed out after grace window; stopping worker."
+              pkill -TERM -P "$bg_pid" 2>/dev/null || true
+              kill -TERM "$bg_pid" 2>/dev/null || true
+              sleep 1
+              pkill -KILL -P "$bg_pid" 2>/dev/null || true
+              kill -KILL "$bg_pid" 2>/dev/null || true
+            fi
+          fi
+
+          if [[ -s "${SDK_BG_DIR}/refresh.log" ]]; then
+            echo "::group::Background SDK refresh log"
+            cat "${SDK_BG_DIR}/refresh.log"
+            echo "::endgroup::"
+          fi
+
+          if [[ -s "${SDK_BG_DIR}/sdk.ready.tar.zst" && -s "${SDK_BG_DIR}/ready_sha" ]]; then
+            READY_SHA="$(tr -d '[:space:]' < "${SDK_BG_DIR}/ready_sha")"
+            READY_LM="$(tr -d '[:space:]' < "${SDK_BG_DIR}/ready_lm" 2>/dev/null || echo 0)"
+            [[ "$READY_LM" =~ ^[0-9]+$ ]] || READY_LM=0
+            NOW_TS="$(date -u +%s)"
+
+            mv -f "${SDK_BG_DIR}/sdk.ready.tar.zst" "$GITHUB_WORKSPACE/sdk.tar.zst"
+            SDK_SAVE_KEY="${SDK_CACHE_PREFIX}ts${NOW_TS}-lm${READY_LM}-${READY_SHA:0:12}"
+            {
+              echo "SDK_SAVE_KEY=${SDK_SAVE_KEY}"
+              echo "NEED_SAVE_SDK_CACHE=true"
+            } >> "$GITHUB_ENV"
+            echo "Staged new SDK cache key: ${SDK_SAVE_KEY}"
+          else
+            rm -rf "${SDK_BG_DIR}"
+          fi
+
+      - name: Save OpenWrt SDK cache
+        if: ${{ !cancelled() && env.NEED_SAVE_SDK_CACHE == 'true' && env.SDK_SAVE_KEY != '' }}
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: sdk.tar.zst
+          key: ${{ env.SDK_SAVE_KEY }}
+
+      - name: Clean up old OpenWrt SDK caches
+        if: ${{ !cancelled() && env.NEED_SAVE_SDK_CACHE == 'true' && env.SDK_SAVE_KEY != '' }}
+        shell: bash
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FALLBACK_TOKEN: ${{ secrets.TOKEN_KIDDIN9 }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -uo pipefail
+          rm -rf "$GITHUB_WORKSPACE/sdk.tar.zst" "${SDK_BG_DIR:-}"
+
+          CACHE_PREFIX="${SDK_CACHE_PREFIX:-openwrt-sdk-${REPO_BRANCH:-}-${TARGET:-}-}"
+          if [[ -z "${REPO_BRANCH:-}" || -z "${TARGET:-}" || -z "${SDK_SAVE_KEY:-}" ]]; then
+            exit 0
+          fi
+
+          query_caches() {
+            gh api --paginate -X GET "/repos/${GITHUB_REPOSITORY}/actions/caches" \
+              -H "Accept: application/vnd.github+json" \
+              -F per_page=100 \
+              -f key="${CACHE_PREFIX}" 2>/dev/null
+          }
+
+          delete_cache_by_id() {
+            local cid="$1"
+            if gh api -X DELETE "/repos/${GITHUB_REPOSITORY}/actions/caches/${cid}" \
+              -H "Accept: application/vnd.github+json" >/dev/null 2>&1; then
+              return 0
+            fi
+            if [[ -n "${FALLBACK_TOKEN:-}" ]]; then
+              GH_TOKEN="$FALLBACK_TOKEN" gh api -X DELETE "/repos/${GITHUB_REPOSITORY}/actions/caches/${cid}" \
+                -H "Accept: application/vnd.github+json" >/dev/null 2>&1 && return 0
+            fi
+            return 1
+          }
+
+          raw_json="$(query_caches)" || {
+            if [[ -n "${FALLBACK_TOKEN:-}" ]]; then
+              raw_json="$(GH_TOKEN="$FALLBACK_TOKEN" query_caches)" || exit 0
+            else
+              exit 0
+            fi
+          }
+
+          to_delete="$(
+            printf '%s\n' "$raw_json" | jq -sr \
+              --arg prefix "$CACHE_PREFIX" \
+              --arg keep "$SDK_SAVE_KEY" '
+                [ .[].actions_caches[]?
+                  | select(
+                      (.key | startswith($prefix))
+                      and (
+                        (.key | ltrimstr($prefix))
+                        | test("^(ts[0-9]+(-lm[0-9]+)?(-[0-9a-fA-F]{12,64})?(-r[0-9]+(-[0-9]+)?)?|v[0-9]+-r[0-9]+(-[0-9]+)?|v[0-9]+-[0-9]{4}-W[0-9]{2}(-r[0-9]+)?|[0-9a-fA-F]{64}|fallback)$")
+                      )
+                    )
+                ]
+                | sort_by(.created_at) | reverse
+                | if any(.[]; .key == $keep) then
+                    ([.[] | select(.key == $keep)][0].id) as $keep_id
+                    | map(select(.id != $keep_id))
+                  else
+                    .[1:]
+                  end
+                | .[]
+                | "\(.id)\t\(.key)\t\(.size_in_bytes // 0)"
+              '
+          )"
+
+          [[ -z "$to_delete" ]] && exit 0
+
+          deleted_count=0
+          freed_bytes=0
+          while IFS=$'\t' read -r cache_id cache_key cache_size; do
+            [[ -n "$cache_id" ]] || continue
+            size_mb="$(awk -v b="${cache_size:-0}" 'BEGIN { printf "%.1f", b / 1048576 }')"
+            echo "Deleting outdated SDK cache id=${cache_id} (${size_mb} MiB): ${cache_key}"
+            if delete_cache_by_id "$cache_id"; then
+              deleted_count=$((deleted_count + 1))
+              freed_bytes=$((freed_bytes + ${cache_size:-0}))
+            else
+              echo "::warning::Failed to delete cache id=${cache_id} (check actions:write permission)."
+            fi
+          done <<< "$to_delete"
+
+          freed_mb="$(awk -v b="$freed_bytes" 'BEGIN { printf "%.1f", b / 1048576 }')"
+          echo "Cleanup complete for ${TARGET}: removed ${deleted_count} outdated cache(s), freed ${freed_mb} MiB."
 
       - name: Check space usage
         run: df -hT
