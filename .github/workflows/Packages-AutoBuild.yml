@@ -603,18 +603,6 @@ jobs:
           fi
           make defconfig
 
-      - name: Cache OpenWrt Build
-        id: cachewrt
-        uses: stupidloud/cachewrtbuild@main
-        if: ${{ !contains(github.event.action, 'nocache') }}
-        with:
-          ccache: true
-          toolchain: false
-          skip: false
-          prefix: openwrt
-          mixkey: ${{ env.CACHE_MIXKEY }}
-          skip_saving: ${{ env.SKIP_CACHE_SAVE == 'true' }}
-
       - name: Restore rust/host cache
         id: rust-cache
         if: ${{ !contains(github.event.action, 'nocache') }}
